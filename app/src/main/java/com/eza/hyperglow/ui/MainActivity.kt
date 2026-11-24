@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,6 +83,10 @@ class MainActivity : ComponentActivity() {
                         LocalAppBackgroundActive provides appAppearance.hasBackgroundImage,
                         LocalAppControlColor provides appAppearance.controlColorArgb?.let { ComposeColor(it) },
                         LocalAppControlOpacity provides appAppearance.controlOpacityPercent / 100f,
+                        LocalAppGlassMaterial provides appAppearance.glassMaterial,
+                        LocalAppGlassHdrHighlight provides appAppearance.hdrHighlight,
+                        LocalAppGlassTuning provides appAppearance.glassTuning,
+                        LocalAppGlassBlurPercent provides appAppearance.glassBlurPercent,
                         LocalAppLayerBackdrop provides layerBackdrop
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -91,9 +96,21 @@ class MainActivity : ComponentActivity() {
                                 layerBackdrop = layerBackdrop
                             )
                             val backStack = rememberNavBackStack<AppRoute>(AppRoute.Home)
+                            // 首次使用引导:盖在主页之上,完成后写入标记并从组合中移除。
+                            // manual 区分「首次启动」与「关于页手动重看」:前者不允许返回退出,
+                            // 否则未看完就退出、下次启动还会再弹一遍。
+                            var showOnboarding by rememberSaveable {
+                                mutableStateOf(OnboardingPreferences.shouldShow(this@MainActivity))
+                            }
+                            var onboardingManual by rememberSaveable { mutableStateOf(false) }
                             var selectedTabName by rememberSaveable {
                                 mutableStateOf(SettingsTab.STATUS.name)
                             }
+                            // 配置预设应用后会整体改写设置面；自增一次让 HomeScreen 以 key 重建,
+                            // 避免保留在 remember 里的旧开关值/旧文档造成界面与落盘状态不一致。
+                            var configRevision by remember { mutableStateOf(0) }
+                            // 预设变更（删除/上传/存本地）后自增，通知仍在返回栈里的列表页重读存储与云端缓存。
+                            var presetRevision by remember { mutableStateOf(0) }
                             var predictiveBackEnabled by remember {
                                 mutableStateOf(
                                     AppNavigationPreferences.readPredictiveBack(this@MainActivity)
@@ -146,44 +163,53 @@ class MainActivity : ComponentActivity() {
                                     effects = navEffects
                                 ) {
                                     entry<AppRoute.Home> {
-                                        HomeScreen(
-                                            showRestartResult = ::showRestartResult,
-                                            selectedTabName = selectedTabName,
-                                            onSelectTab = { selectedTabName = it },
-                                            onOpenDiagnostics = { backStack.pushRoute(AppRoute.Diagnostics) },
-                                            onOpenPlugins = { backStack.pushRoute(AppRoute.Plugins) },
-                                            onOpenAodBehavior = { backStack.pushRoute(AppRoute.AodBehavior) },
-                                            onOpenAppAppearance = { backStack.pushRoute(AppRoute.AppAppearance) },
-                                            onOpenHelp = { backStack.pushRoute(AppRoute.Help) },
-                                            onOpenChangelog = { backStack.pushRoute(AppRoute.Changelog) },
-                                            onOpenContributors = { backStack.pushRoute(AppRoute.Contributors) },
-                                            onOpenLicenses = { backStack.pushRoute(AppRoute.Licenses) },
-                                            onOpenLyricEnhancement = {
-                                                backStack.pushRoute(AppRoute.LyricEnhancement)
-                                            },
-                                            floatingNavBar = appAppearance.floatingNavBar,
-                                            predictiveBackEnabled = predictiveBackEnabled,
-                                            onPredictiveBackChanged = { enabled ->
-                                                if (AppNavigationPreferences.writePredictiveBack(
-                                                        this@MainActivity,
-                                                        enabled
-                                                    )
-                                                ) {
-                                                    predictiveBackEnabled = enabled
+                                        key(configRevision) {
+                                            HomeScreen(
+                                                showRestartResult = ::showRestartResult,
+                                                selectedTabName = selectedTabName,
+                                                onSelectTab = { selectedTabName = it },
+                                                onOpenDiagnostics = { backStack.pushRoute(AppRoute.Diagnostics) },
+                                                onOpenPlugins = { backStack.pushRoute(AppRoute.Plugins) },
+                                                onOpenAodBehavior = { backStack.pushRoute(AppRoute.AodBehavior) },
+                                                onOpenAppAppearance = { backStack.pushRoute(AppRoute.AppAppearance) },
+                                                onOpenOnboarding = {
+                                                    onboardingManual = true
+                                                    showOnboarding = true
+                                                },
+                                                onOpenConfigPresets = {
+                                                    backStack.pushRoute(AppRoute.ConfigPresets)
+                                                },
+                                                onOpenHelp = { backStack.pushRoute(AppRoute.Help) },
+                                                onOpenChangelog = { backStack.pushRoute(AppRoute.Changelog) },
+                                                onOpenContributors = { backStack.pushRoute(AppRoute.Contributors) },
+                                                onOpenLicenses = { backStack.pushRoute(AppRoute.Licenses) },
+                                                onOpenLyricEnhancement = {
+                                                    backStack.pushRoute(AppRoute.LyricEnhancement)
+                                                },
+                                                floatingNavBar = appAppearance.floatingNavBar,
+                                                predictiveBackEnabled = predictiveBackEnabled,
+                                                onPredictiveBackChanged = { enabled ->
+                                                    if (AppNavigationPreferences.writePredictiveBack(
+                                                            this@MainActivity,
+                                                            enabled
+                                                        )
+                                                    ) {
+                                                        predictiveBackEnabled = enabled
+                                                    }
+                                                },
+                                                backTriggerPercent = backTriggerPercent,
+                                                onBackTriggerPercentChanged = { percent ->
+                                                    val normalized = normalizeBackTriggerPercent(percent)
+                                                    if (normalized != backTriggerPercent) {
+                                                        backTriggerPercent = normalized
+                                                        AppNavigationPreferences.writeBackTriggerPercent(
+                                                            this@MainActivity,
+                                                            normalized
+                                                        )
+                                                    }
                                                 }
-                                            },
-                                            backTriggerPercent = backTriggerPercent,
-                                            onBackTriggerPercentChanged = { percent ->
-                                                val normalized = normalizeBackTriggerPercent(percent)
-                                                if (normalized != backTriggerPercent) {
-                                                    backTriggerPercent = normalized
-                                                    AppNavigationPreferences.writeBackTriggerPercent(
-                                                        this@MainActivity,
-                                                        normalized
-                                                    )
-                                                }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                     entry<AppRoute.Diagnostics> {
                                         DiagnosticsScreen(onBack = { backStack.popRoute() })
@@ -213,6 +239,31 @@ class MainActivity : ComponentActivity() {
                                             onAppearanceChanged = {
                                                 appAppearance = loadAppUiAppearance(this@MainActivity)
                                             }
+                                        )
+                                    }
+                                    entry<AppRoute.ConfigPresets> {
+                                        ConfigPresetScreen(
+                                            refreshKey = presetRevision,
+                                            onBack = { backStack.popRoute() },
+                                            onOpenPreset = { presetId ->
+                                                backStack.pushRoute(
+                                                    AppRoute.ConfigPresetDetail(presetId)
+                                                )
+                                            }
+                                        )
+                                    }
+                                    entry<AppRoute.ConfigPresetDetail> { route ->
+                                        ConfigPresetDetailScreen(
+                                            presetId = route.presetId,
+                                            onBack = { backStack.popRoute() },
+                                            onApplied = {
+                                                // 整套设置已被预设改写:重建 Home 的 remembered 状态,
+                                                // 并刷新应用外观(主题/背景/玻璃控件即时生效)。
+                                                configRevision++
+                                                appAppearance =
+                                                    loadAppUiAppearance(this@MainActivity)
+                                            },
+                                            onPresetChanged = { presetRevision++ }
                                         )
                                     }
                                     entry<AppRoute.Help> { HelpScreen(onBack = { backStack.popRoute() }) }
@@ -261,6 +312,25 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+                            if (showOnboarding) {
+                                OnboardingScreen(
+                                    onFinish = {
+                                        OnboardingPreferences.markCompleted(this@MainActivity)
+                                        showOnboarding = false
+                                        onboardingManual = false
+                                    },
+                                    // 首次启动不传 onBack:顶栏不显示返回按钮,返回手势也被引导层消费,
+                                    // 只能「跳过」或「开始使用」。手动重看时允许返回且不写完成标记。
+                                    onBack = if (onboardingManual) {
+                                        {
+                                            showOnboarding = false
+                                            onboardingManual = false
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -291,54 +361,63 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 背景图片层:图片铺满并按设置模糊后叠遮罩保证可读性;无图片或解码失败时不绘制任何内容。
- *  该层同时作为 backdrop 源被记录,供各屏顶栏的渐变模糊采样。
+/** 背景层:图片铺满并按设置模糊后叠遮罩保证可读性;启用了玻璃材质时即使没有图片也绘制
+ *  主题底色,为顶栏/卡片/底栏的 backdrop 采样提供不透明内容(否则模糊会采到透明黑)。
+ *  该层同时作为 backdrop 源被记录,供各屏顶栏与玻璃表面采样。
  *  解码(本地估算 50–300ms/次,真机未测)搬 IO 通道:以 mtime 为代次键,换图时
- *  latest wins(旧结果不覆盖新选择);首次加载完成前不绘制(与解码失败回落一致),
- *  换图期间保留上一张,避免闪回空底。 */
+ *  latest wins(旧结果不覆盖新选择);首次加载完成前保留主题底色,换图期间保留上一张,
+ *  避免闪回空底。 */
 @Composable
 private fun AppBackgroundLayer(
     appearance: AppUiAppearance,
     darkTheme: Boolean,
     layerBackdrop: LayerBackdrop
 ) {
-    if (!appearance.hasBackgroundImage) return
+    val materialActive = appearance.glassMaterial != AppGlassMaterial.NONE
+    if (!appearance.hasBackgroundImage && !materialActive) return
     val context = LocalContext.current
-    val bitmap = rememberAppAsyncResource<ImageBitmap>(appearance.backgroundImageMtime) {
-        loadAppBackgroundBitmap(context)?.asImageBitmap()
-    } ?: return
+    val bitmap = if (appearance.hasBackgroundImage) {
+        rememberAppAsyncResource<ImageBitmap>(appearance.backgroundImageMtime) {
+            loadAppBackgroundBitmap(context)?.asImageBitmap()
+        }
+    } else {
+        null
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .layerBackdrop(layerBackdrop)
+            .background(MiuixTheme.colorScheme.surface)
     ) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (appearance.backgroundBlurPercent > 0) {
-                        Modifier.blur(
-                            radius = backgroundBlurRadius(appearance.backgroundBlurPercent),
-                            edgeTreatment = BlurredEdgeTreatment.Unbounded
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
-        )
-        val dim = appearance.backgroundDimPercent / 100f
-        if (dim > 0f) {
-            Box(
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        (if (darkTheme) ComposeColor(0xFF000000) else ComposeColor(0xFFFFFFFF))
-                            .copy(alpha = dim)
+                    .then(
+                        if (appearance.backgroundBlurPercent > 0) {
+                            Modifier.blur(
+                                radius = backgroundBlurRadius(appearance.backgroundBlurPercent),
+                                edgeTreatment = BlurredEdgeTreatment.Unbounded
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
             )
+            val dim = appearance.backgroundDimPercent / 100f
+            if (dim > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            (if (darkTheme) ComposeColor(0xFF000000) else ComposeColor(0xFFFFFFFF))
+                                .copy(alpha = dim)
+                        )
+                )
+            }
         }
     }
 }

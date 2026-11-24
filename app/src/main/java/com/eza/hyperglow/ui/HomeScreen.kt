@@ -9,27 +9,38 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -43,10 +54,13 @@ import com.eza.hyperglow.DIAGNOSTIC_LOG_LEVELS
 import com.eza.hyperglow.LOG_RETENTION_DAYS
 import com.eza.hyperglow.root.utils.ShellUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.eza.hyperglow.aod.AodLyricBridgeService
 import com.eza.hyperglow.aod.AodRenderPreferences
 import com.eza.hyperglow.aod.XiaomiCapabilityStore
@@ -57,6 +71,7 @@ import com.eza.hyperglow.producer.LyricProducers
 import com.eza.hyperglow.root.capability.XiaomiCapability
 import com.eza.hyperglow.root.capability.XiaomiProfileState
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -73,6 +88,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Refresh
+import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -89,6 +105,13 @@ private data class HomeTab(
     val labelRes: Int
 )
 
+/** 搜索结果待滚动目标:先到 [anchor] 分组,再尝试把 [rowAnchor] 对应的具体开关带进视口。 */
+private data class PendingSearchScroll(
+    val tab: SettingsTab,
+    val anchor: String,
+    val rowAnchor: String?
+)
+
 @Composable
 internal fun HomeScreen(
     showRestartResult: (Boolean) -> Unit,
@@ -98,6 +121,8 @@ internal fun HomeScreen(
     onOpenPlugins: () -> Unit,
     onOpenAodBehavior: () -> Unit,
     onOpenAppAppearance: () -> Unit,
+    onOpenOnboarding: () -> Unit,
+    onOpenConfigPresets: () -> Unit,
     onOpenHelp: () -> Unit,
     onOpenChangelog: () -> Unit,
     onOpenContributors: () -> Unit,
@@ -125,6 +150,17 @@ internal fun HomeScreen(
     // 设置页顶部分段:0=息屏设置 1=锁屏设置 2=其他设置。
     var settingsSectionIndex by rememberSaveable { mutableStateOf(0) }
     var showResetDefaultsDialog by rememberSaveable { mutableStateOf(false) }
+    // 全局搜索:入口出现在除关于页外的所有页;选中结果后切页并滚到对应分组。
+    var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
+    val statusListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
+    val appListState = rememberLazyListState()
+    val aboutListState = rememberLazyListState()
+    // 歌词外观编辑器内部也有独立的 LazyColumn,搜索结果需要滚到它里面的分组。
+    val appearanceListState = rememberLazyListState()
+    // anchor → LazyColumn item index,由各页 LazyColumn 组合时登记。
+    val searchAnchorIndices = remember { mutableStateMapOf<String, Int>() }
+    var pendingSearchScroll by remember { mutableStateOf<PendingSearchScroll?>(null) }
     val selectedTab = SettingsTab.entries.firstOrNull { it.name == selectedTabName }
         ?: SettingsTab.STATUS
     val selectedTabIndex = SettingsTab.entries.indexOf(selectedTab)
@@ -140,6 +176,36 @@ internal fun HomeScreen(
         }
     }
     val prefs = remember { context.getSharedPreferences(AodRenderPreferences.PREFS, 0) }
+    // 搜索结果:先等外层分页停到目标 Tab,再滚到分组;有行级锚点时继续把具体开关带进视口。
+    LaunchedEffect(pendingSearchScroll) {
+        val pending = pendingSearchScroll ?: return@LaunchedEffect
+        // 分页动画期间目标页可能尚未组合,提前读锚点会拿到上一次的旧索引。
+        withTimeoutOrNull(3_000) {
+            snapshotFlow { pagerState.currentPage to pagerState.isScrollInProgress }
+                .first { (page, scrolling) -> !scrolling && page == pending.tab.ordinal }
+        }
+        val index = withTimeoutOrNull(2_000) {
+            snapshotFlow { searchAnchorIndices[pending.anchor] }.filterNotNull().first()
+        }
+        val listState: LazyListState = when {
+            GlobalSearchAnchor.isAppearanceAnchor(pending.anchor) -> appearanceListState
+            pending.tab == SettingsTab.STATUS -> statusListState
+            pending.tab == SettingsTab.SETTINGS -> settingsListState
+            pending.tab == SettingsTab.APP -> appListState
+            else -> aboutListState
+        }
+        if (index != null) listState.scrollToItem(index)
+        // 行级锚点:条件开关未渲染时不会登记,超时后停在分组标题即可。
+        pending.rowAnchor?.let { rowKey ->
+            withTimeoutOrNull(1_500) {
+                while (!GlobalSearchRowAnchors.isRegistered(rowKey)) {
+                    withFrameNanos { }
+                }
+            }
+            GlobalSearchRowAnchors.reveal(rowKey)
+        }
+        pendingSearchScroll = null
+    }
     val exportConfigLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -335,7 +401,14 @@ internal fun HomeScreen(
         )
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == CustomizationRepository.KEY_DOCUMENT) {
-                customizationDocument = CustomizationRepository.loadDocument(context)
+                val document = CustomizationRepository.loadDocument(context)
+                customizationDocument = document
+                // 预设/导入是整份文档替换,可能同时改了曲面 enabled;同步主页两个总开关,
+                // 避免「配置已开、界面还显示关」。
+                document.profiles[SceneCompiler.SURFACE_AOD]?.enabled?.let { aodEnabled = it }
+                document.profiles[SceneCompiler.SURFACE_LOCKSCREEN]?.enabled?.let {
+                    lockscreenEnabled = it
+                }
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -354,12 +427,21 @@ internal fun HomeScreen(
         onSelectTab(SettingsTab.SETTINGS.name)
     }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = appSurfaceColor(),
         topBar = {
             AppTopBar(
                 title = stringResource(R.string.app_name),
                 actions = {
+                    // 全局搜索:四个 Tab 都可用,索引覆盖设置项、外观逐项与关于页入口。
+                    IconButton(onClick = { showGlobalSearch = true }) {
+                        Icon(
+                            imageVector = MiuixIcons.Regular.Search,
+                            contentDescription = stringResource(R.string.search_title),
+                            tint = appTopBarTitleColor()
+                        )
+                    }
                     IconButton(onClick = { showRestartDialog = true }) {
                         Icon(
                             imageVector = MiuixIcons.Regular.Refresh,
@@ -383,22 +465,76 @@ internal fun HomeScreen(
                 unselectedContentColor = appControlContentColor(MiuixTheme.colorScheme.onSurfaceContainer),
                 selectedContentColor = appControlContentColor(MiuixTheme.colorScheme.onSurfaceContainer)
             )
+            // 玻璃材质开启时,底栏自身容器让位给 backdrop;形状跟 miuix 默认圆角一致
+            // (悬浮底栏 50dp 胶囊,贴底底栏为矩形)。
+            val glassActive = isAppGlassMaterialActive()
+            val navColor = if (glassActive) Color.Transparent else appNavBarColor()
             if (floatingNavBar) {
-                FloatingNavigationBar(color = appNavBarColor()) {
-                    tabs.forEach { entry ->
-                        FloatingNavigationBarItem(
-                            selected = pagerState.currentPage == entry.tab.ordinal,
-                            onClick = {
-                                scope.launch { pagerState.animateScrollToPage(entry.tab.ordinal) }
-                            },
-                            icon = entry.icon,
-                            label = stringResource(entry.labelRes),
-                            colors = itemColors
-                        )
+                if (glassActive) {
+                    // 悬浮底栏的玻璃只包住真正的胶囊:自定义一圈 Row 作玻璃底,
+                    // 让 FloatingNavigationBar 自身透明,避免整条 bottomBar 被涂成一块。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(bottom = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .appGlassMaterial(
+                                    RoundedCornerShape(50),
+                                    cornerRadius = 50.dp,
+                                    tiltReactive = true
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            tabs.forEach { entry ->
+                                FloatingNavigationBarItem(
+                                    selected = pagerState.currentPage == entry.tab.ordinal,
+                                    onClick = {
+                                        scope.launch {
+                                            pagerState.animateScrollToPage(entry.tab.ordinal)
+                                        }
+                                    },
+                                    icon = entry.icon,
+                                    label = stringResource(entry.labelRes),
+                                    colors = itemColors
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    FloatingNavigationBar(color = navColor) {
+                        tabs.forEach { entry ->
+                            FloatingNavigationBarItem(
+                                selected = pagerState.currentPage == entry.tab.ordinal,
+                                onClick = {
+                                    scope.launch { pagerState.animateScrollToPage(entry.tab.ordinal) }
+                                },
+                                icon = entry.icon,
+                                label = stringResource(entry.labelRes),
+                                colors = itemColors
+                            )
+                        }
                     }
                 }
             } else {
-                NavigationBar(color = appNavBarColor()) {
+                NavigationBar(
+                    modifier = if (glassActive) {
+                        // 0 圆角要用 CornerBasedShape;RectangleShape 会让高光 shader 退化成胶囊。
+                        Modifier.appGlassMaterial(
+                            RoundedCornerShape(0.dp),
+                            cornerRadius = 0.dp
+                        )
+                    } else {
+                        Modifier
+                    },
+                    color = navColor
+                ) {
                     tabs.forEach { entry ->
                         NavigationBarItem(
                             selected = pagerState.currentPage == entry.tab.ordinal,
@@ -435,6 +571,7 @@ internal fun HomeScreen(
             Column(Modifier.fillMaxSize()) {
                 if (isSettingsPage) {
                     // 设置页顶部分段选择器:息屏设置 / 锁屏设置 / 其他设置(固定在列表上方)。
+                    val tabGlass = isAppGlassMaterialActive()
                     TabRow(
                         tabs = listOf(
                             stringResource(R.string.settings_section_aod),
@@ -451,21 +588,38 @@ internal fun HomeScreen(
                             contentColor = appControlContentColor(
                                 MiuixTheme.colorScheme.onSurfaceVariantSummary
                             ),
-                            selectedBackgroundColor = appGlassSurface(
-                                LocalAppControlColor.current
-                                    ?: MiuixTheme.colorScheme.surfaceContainer,
-                                APP_GLASS_NAV_ALPHA
-                            ),
+                            selectedBackgroundColor = if (tabGlass) {
+                                MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+                            } else {
+                                appGlassSurface(
+                                    LocalAppControlColor.current
+                                        ?: MiuixTheme.colorScheme.surfaceContainer,
+                                    APP_GLASS_NAV_ALPHA
+                                )
+                            },
                             selectedContentColor = appControlContentColor(
                                 MiuixTheme.colorScheme.onBackground
                             )
                         ),
-                        modifier = Modifier.padding(
-                            top = innerPadding.calculateTopPadding() + 8.dp,
-                            start = 12.dp,
-                            end = 12.dp,
-                            bottom = 4.dp
-                        )
+                        modifier = Modifier
+                            .padding(
+                                top = innerPadding.calculateTopPadding() + 8.dp,
+                                start = 12.dp,
+                                end = 12.dp,
+                                bottom = 4.dp
+                            )
+                            .then(
+                                if (tabGlass) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .appGlassMaterial(
+                                            RoundedCornerShape(24.dp),
+                                            cornerRadius = 24.dp
+                                        )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
                 if (appearanceSurface != null) {
@@ -476,6 +630,10 @@ internal fun HomeScreen(
                             bottom = innerPadding.calculateBottomPadding() + 20.dp
                         ),
                         modifier = Modifier.weight(1f),
+                        listState = appearanceListState,
+                        onRegisterAnchor = { anchor, index ->
+                            searchAnchorIndices[anchor] = index
+                        },
                         // 分段自己的条目:该曲面的歌词总开关排在列表首,行为入口/锁屏唤醒排在列表尾。
                         header = {
                             if (appearanceSurface == SceneCompiler.SURFACE_AOD) {
@@ -494,6 +652,9 @@ internal fun HomeScreen(
                                             }
                                         },
                                         stringResource(R.string.setting_show_aod),
+                                        modifier = Modifier.searchRowAnchor(
+                                            SearchRowKeys.APPEARANCE_SHOW_AOD
+                                        ),
                                         summary = if (aodSupported) {
                                             null
                                         } else {
@@ -525,6 +686,9 @@ internal fun HomeScreen(
                                             }
                                         },
                                         stringResource(R.string.setting_show_lockscreen),
+                                        modifier = Modifier.searchRowAnchor(
+                                            SearchRowKeys.APPEARANCE_SHOW_LOCKSCREEN
+                                        ),
                                         summary = if (lockscreenSupported) {
                                             null
                                         } else {
@@ -540,6 +704,9 @@ internal fun HomeScreen(
                                 SettingsCard {
                                     ArrowPreference(
                                         title = stringResource(R.string.title_aod_behavior_settings),
+                                        modifier = Modifier.searchRowAnchor(
+                                            SearchRowKeys.APPEARANCE_AOD_BEHAVIOR
+                                        ),
                                         summary = stringResource(R.string.summary_aod_behavior_entry),
                                         onClick = onOpenAodBehavior,
                                         enabled = aodSupported
@@ -557,6 +724,9 @@ internal fun HomeScreen(
                                                 }
                                             },
                                             stringResource(R.string.setting_keep_lockscreen_awake),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_KEEP_LOCKSCREEN_AWAKE
+                                            ),
                                             summary =
                                                 stringResource(R.string.summary_keep_lockscreen_awake),
                                             enabled = lockscreenSupported && lockscreenEnabled
@@ -569,6 +739,9 @@ internal fun HomeScreen(
                                                 }
                                             },
                                             stringResource(R.string.setting_block_lockscreen_customization),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_BLOCK_LOCKSCREEN_CUSTOMIZATION
+                                            ),
                                             summary = if (lockscreenEditorGestureSupported) {
                                                 stringResource(R.string.summary_block_lockscreen_customization)
                                             } else {
@@ -584,6 +757,9 @@ internal fun HomeScreen(
                                                 }
                                             },
                                             stringResource(R.string.setting_raise_to_aod),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_RAISE_TO_AOD
+                                            ),
                                             summary = if (raiseToAodSupported) {
                                                 stringResource(R.string.summary_raise_to_aod)
                                             } else {
@@ -598,16 +774,34 @@ internal fun HomeScreen(
                     )
                 } else {
                 LazyColumn(
+                    state = when (SettingsTab.entries[page]) {
+                        SettingsTab.STATUS -> statusListState
+                        SettingsTab.SETTINGS -> settingsListState
+                        SettingsTab.APP -> appListState
+                        SettingsTab.ABOUT -> aboutListState
+                    },
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(
                         top = if (isSettingsPage) 8.dp else innerPadding.calculateTopPadding() + 12.dp,
                         bottom = innerPadding.calculateBottomPadding() + 20.dp
                     )
                 ) {
+                // 为全局搜索登记每个 item 的序号:每次组合从 0 重算,索引与 LazyColumn 一致。
+                var searchItemIndex = 0
+                fun LazyListScope.tracked(
+                    anchor: String? = null,
+                    content: @Composable LazyItemScope.() -> Unit
+                ) {
+                    anchor?.let { searchAnchorIndices[it] = searchItemIndex }
+                    item { content() }
+                    searchItemIndex++
+                }
                 when (SettingsTab.entries[page]) {
                 SettingsTab.STATUS -> {
-                    item { SmallTitle(text = stringResource(R.string.section_home_status)) }
-                    item {
+                    tracked(GlobalSearchAnchor.STATUS_HOME) {
+                        SmallTitle(text = stringResource(R.string.section_home_status))
+                    }
+                    tracked {
                         HomeOverviewHero(
                             working = resolveModuleWorking(supportState),
                             supportLabel = supportStateLabel(
@@ -623,8 +817,10 @@ internal fun HomeScreen(
                             onOpenSurface = openAppearanceSection
                         )
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_live_status)) }
-                    item {
+                    tracked(GlobalSearchAnchor.STATUS_LIVE) {
+                        SmallTitle(text = stringResource(R.string.section_live_status))
+                    }
+                    tracked {
                         // 读取上面的 customizationDocument State:配置一变化该 item 即重绘,
                         // 保证预览始终跟随当前外观设置(在"外观"编辑器里改完即生效)。
                         // 两张预览卡合并为一张 + 锁屏/息屏切换,状态页不再被拉长。
@@ -656,6 +852,7 @@ internal fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
+                            ConfigPresetEntryCard(onClick = onOpenConfigPresets)
                             LiveStatusSection()
                             LyricPreviewCardWithSwitch(
                                 lockscreenProfile = lockscreenProfile,
@@ -668,9 +865,11 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_lyric_source)) }
-                    item { LyricSourceSection(onOpenSourceDialog = { showSourceDialog = true }) }
-                    item {
+                    tracked(GlobalSearchAnchor.STATUS_SOURCE) {
+                        SmallTitle(text = stringResource(R.string.section_lyric_source))
+                    }
+                    tracked { LyricSourceSection(onOpenSourceDialog = { showSourceDialog = true }) }
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 filterNonMusicSources,
@@ -698,8 +897,8 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SourceSetupHint() }
-                    item {
+                    tracked { SourceSetupHint() }
+                    tracked {
                         SettingsCard {
                             ArrowPreference(
                                 title = stringResource(R.string.plugin_management_title),
@@ -708,8 +907,10 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_runtime_status)) }
-                    item {
+                    tracked(GlobalSearchAnchor.STATUS_RUNTIME) {
+                        SmallTitle(text = stringResource(R.string.section_runtime_status))
+                    }
+                    tracked {
                         SettingsCard {
                             ArrowPreference(
                                 title = if (supportState == XiaomiRuntimeSupportState.NO_SYSTEM_UI_REPORT ||
@@ -726,8 +927,10 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_permission_status)) }
-                    item {
+                    tracked(GlobalSearchAnchor.STATUS_PERMISSION) {
+                        SmallTitle(text = stringResource(R.string.section_permission_status))
+                    }
+                    tracked {
                         SettingsCard {
                             PermissionStatusSection()
                         }
@@ -737,7 +940,7 @@ internal fun HomeScreen(
                 // 息屏设置/锁屏设置两个分段在上面的外观分段分支里渲染(即歌词外观设置本体),
                 // 走到这个 LazyColumn 的只可能是「其他设置」。
                 SettingsTab.SETTINGS -> {
-                        item {
+                        tracked(GlobalSearchAnchor.SETTINGS_ENHANCEMENT) {
                             SettingsCard {
                                 ArrowPreference(
                                     title = stringResource(R.string.title_lyric_enhancement),
@@ -746,8 +949,10 @@ internal fun HomeScreen(
                                 )
                             }
                         }
-                        item { SmallTitle(text = stringResource(R.string.section_playback_behavior)) }
-                        item {
+                        tracked(GlobalSearchAnchor.SETTINGS_PLAYBACK) {
+                            SmallTitle(text = stringResource(R.string.section_playback_behavior))
+                        }
+                        tracked {
                             SettingsCard {
                                 SwitchPreference(
                                     pauseShowContent,
@@ -775,9 +980,19 @@ internal fun HomeScreen(
                                 }
                             }
                         }
-                        item { SmallTitle(text = stringResource(R.string.section_config_backup)) }
-                        item {
+                        tracked(GlobalSearchAnchor.SETTINGS_BACKUP) {
+                            SmallTitle(text = stringResource(R.string.section_config_backup))
+                        }
+                        tracked {
                             SettingsCard {
+                                ArrowPreference(
+                                    title = stringResource(R.string.config_preset_title),
+                                    modifier = Modifier.searchRowAnchor(
+                                        SearchRowKeys.SETTINGS_CONFIG_PRESET
+                                    ),
+                                    summary = stringResource(R.string.config_preset_summary),
+                                    onClick = onOpenConfigPresets
+                                )
                                 ArrowPreference(
                                     title = stringResource(R.string.setting_export_config),
                                     summary = stringResource(R.string.summary_export_config),
@@ -802,8 +1017,10 @@ internal fun HomeScreen(
                     }
 
                 SettingsTab.APP -> {
-                    item { SmallTitle(text = stringResource(R.string.section_language)) }
-                    item {
+                    tracked(GlobalSearchAnchor.APP_LANGUAGE) {
+                        SmallTitle(text = stringResource(R.string.section_language))
+                    }
+                    tracked {
                         SettingsCard {
                             ArrowPreference(
                                 title = englishInterfaceLanguageLabel(context),
@@ -815,8 +1032,10 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_app_navigation)) }
-                    item {
+                    tracked(GlobalSearchAnchor.APP_NAVIGATION) {
+                        SmallTitle(text = stringResource(R.string.section_app_navigation))
+                    }
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 predictiveBackEnabled,
@@ -844,8 +1063,10 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_app_appearance)) }
-                    item {
+                    tracked(GlobalSearchAnchor.APP_APPEARANCE) {
+                        SmallTitle(text = stringResource(R.string.section_app_appearance))
+                    }
+                    tracked {
                         SettingsCard {
                             ArrowPreference(
                                 title = stringResource(R.string.section_app_appearance),
@@ -853,9 +1074,11 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_developer_options)) }
+                    tracked(GlobalSearchAnchor.APP_DEVELOPER) {
+                        SmallTitle(text = stringResource(R.string.section_developer_options))
+                    }
                     if (experimentalEligible) {
-                        item {
+                        tracked {
                             SettingsCard {
                                 SwitchPreference(
                                     experimentalMode,
@@ -874,7 +1097,7 @@ internal fun HomeScreen(
                             }
                         }
                     }
-                    item {
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 forceLyricProvider,
@@ -892,7 +1115,7 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item {
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 aodDebugShowCanvasFrame,
@@ -908,7 +1131,7 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item {
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 diagnosticLogging,
@@ -946,8 +1169,10 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    item { SmallTitle(text = stringResource(R.string.section_system_integration)) }
-                    item {
+                    tracked(GlobalSearchAnchor.APP_SYSTEM) {
+                        SmallTitle(text = stringResource(R.string.section_system_integration))
+                    }
+                    tracked {
                         SettingsCard {
                             SwitchPreference(
                                 persistentNotification,
@@ -998,30 +1223,46 @@ internal fun HomeScreen(
                 }
 
                 SettingsTab.ABOUT -> {
-                    item { SmallTitle(text = stringResource(R.string.section_about)) }
-                    item {
+                    tracked(GlobalSearchAnchor.ABOUT_HOME) {
+                        SmallTitle(text = stringResource(R.string.section_about))
+                    }
+                    tracked {
                         AboutHeroCard(
                             systemUiVersion = capabilityReport.systemUiVersion,
                             aodVersion = capabilityReport.aodVersion
                         )
                     }
-                    item { AboutAuthorCard() }
-                    item {
+                    tracked { AboutAuthorCard() }
+                    tracked(GlobalSearchAnchor.ABOUT_LINKS) {
                         SettingsCard {
                             ArrowPreference(
+                                title = stringResource(R.string.title_onboarding),
+                                modifier = Modifier.searchRowAnchor(
+                                    SearchRowKeys.ABOUT_ONBOARDING
+                                ),
+                                summary = stringResource(R.string.summary_onboarding),
+                                onClick = onOpenOnboarding
+                            )
+                            ArrowPreference(
                                 title = stringResource(R.string.title_help),
+                                modifier = Modifier.searchRowAnchor(SearchRowKeys.ABOUT_HELP),
                                 onClick = onOpenHelp
                             )
                             ArrowPreference(
                                 title = stringResource(R.string.title_changelog),
+                                modifier = Modifier.searchRowAnchor(SearchRowKeys.ABOUT_CHANGELOG),
                                 onClick = onOpenChangelog
                             )
                             ArrowPreference(
                                 title = stringResource(R.string.title_contributors),
+                                modifier = Modifier.searchRowAnchor(
+                                    SearchRowKeys.ABOUT_CONTRIBUTORS
+                                ),
                                 onClick = onOpenContributors
                             )
                             ArrowPreference(
                                 title = stringResource(R.string.title_licenses),
+                                modifier = Modifier.searchRowAnchor(SearchRowKeys.ABOUT_LICENSES),
                                 summary = stringResource(R.string.summary_licenses),
                                 onClick = onOpenLicenses
                             )
@@ -1056,6 +1297,42 @@ internal fun HomeScreen(
                 }
                 }
             }
+        }
+    }
+    if (showGlobalSearch) {
+        GlobalSearchOverlay(
+            onDismiss = { showGlobalSearch = false },
+            experimentalEligible = experimentalEligible,
+            onSelect = { entry ->
+                showGlobalSearch = false
+                // 新的选择覆盖旧目标;子页条目不需要主页滚动。
+                pendingSearchScroll = null
+                when (entry.destination) {
+                    GlobalSearchDestination.APP_APPEARANCE -> onOpenAppAppearance()
+                    GlobalSearchDestination.AOD_BEHAVIOR -> onOpenAodBehavior()
+                    null -> {
+                        if (entry.tab == SettingsTab.SETTINGS) {
+                            // 外观通用项保持当前曲面(在其他设置时回落到息屏);锁屏专属项固定 1;
+                            // 其他设置固定 2。这样在锁屏外观里搜索不会莫名跳回息屏。
+                            settingsSectionIndex = when {
+                                entry.appearanceSection != null -> entry.appearanceSection
+                                GlobalSearchAnchor.isAppearanceAnchor(entry.anchor) ->
+                                    if (settingsSectionIndex == 2) 0 else settingsSectionIndex
+                                else -> 2
+                            }
+                        }
+                        entry.anchor?.let {
+                            pendingSearchScroll = PendingSearchScroll(
+                                entry.tab,
+                                it,
+                                entry.rowAnchor
+                            )
+                        }
+                        scope.launch { pagerState.animateScrollToPage(entry.tab.ordinal) }
+                    }
+                }
+            }
+        )
         }
     }
 
@@ -1318,4 +1595,28 @@ internal fun HomeScreen(
         }
     }
 
+}
+
+/**
+ * 第一页（状态页）预览上方的配置预设入口：图标 + 标题 + 一句话说明。
+ * 走 [BasicComponent]，与设置页其它入口同一套卡片材质，但放在歌词预览正上方，进得更快。
+ */
+@Composable
+private fun ConfigPresetEntryCard(onClick: () -> Unit) {
+    SettingsCard {
+        BasicComponent(
+            title = stringResource(R.string.config_preset_title),
+            modifier = Modifier.searchRowAnchor(SearchRowKeys.STATUS_CONFIG_PRESET),
+            summary = stringResource(R.string.config_preset_entry_summary),
+            startAction = {
+                Icon(
+                    imageVector = MiuixIcons.Tune,
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            onClick = onClick
+        )
+    }
 }

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -146,9 +147,42 @@ internal fun PermissionStatusSection() {
             }
         )
     }
+    // 直接跳到 Root 管理器:授权弹窗被拒/未弹出时,用户可手动为 HyperGlow 授权。
+    ArrowPreference(
+        title = stringResource(R.string.action_open_root_manager),
+        summary = stringResource(R.string.summary_open_root_manager),
+        onClick = {
+            if (!openRootManager(context)) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.toast_root_manager_not_found),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    )
 }
 
-private suspend fun checkRootGranted(): Boolean = withContext(Dispatchers.IO) {
+/** 已知 Root 管理器的包名(Magisk / KernelSU / KernelSU Next / APatch)。 */
+private val ROOT_MANAGER_PACKAGES = listOf(
+    "com.topjohnwu.magisk",
+    "me.weishu.kernelsu",
+    "com.rifsxd.ksunext",
+    "me.bmax.apatch"
+)
+
+internal fun openRootManager(context: Context): Boolean {
+    val packageManager = context.packageManager
+    for (packageName in ROOT_MANAGER_PACKAGES) {
+        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: continue
+        // 与 openLsposedManager 一致:非 Activity Context 直接 startActivity 需要 NEW_TASK。
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return true
+    }
+    return false
+}
+
+internal suspend fun checkRootGranted(): Boolean = withContext(Dispatchers.IO) {
     runCatching {
         val process = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().use { it.readText() }
@@ -157,7 +191,7 @@ private suspend fun checkRootGranted(): Boolean = withContext(Dispatchers.IO) {
     }.getOrDefault(false)
 }
 
-private suspend fun requestRootAccess() {
+internal suspend fun requestRootAccess() {
     withContext(Dispatchers.IO) {
         runCatching {
             val process = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
@@ -167,7 +201,7 @@ private suspend fun requestRootAccess() {
     }
 }
 
-private fun checkNotificationPermission(context: Context): Boolean {
+internal fun checkNotificationPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     return manager.areNotificationsEnabled()
@@ -188,7 +222,7 @@ private fun checkForegroundServiceRunning(context: Context): Boolean {
     return channel.importance != NotificationManager.IMPORTANCE_NONE
 }
 
-private fun checkBatteryOptimizationWhitelisted(context: Context): Boolean {
+internal fun checkBatteryOptimizationWhitelisted(context: Context): Boolean {
     val powerManager = context.getSystemService(PowerManager::class.java) ?: return false
     return powerManager.isIgnoringBatteryOptimizations(context.packageName)
 }

@@ -1,6 +1,7 @@
 package com.eza.hyperglow.ui
 
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import androidx.compose.animation.animateContentSize
@@ -48,6 +49,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
@@ -80,6 +82,10 @@ import com.eza.hyperglow.customization.ArtworkDisplayConfig
 import com.eza.hyperglow.customization.SPECTRUM_BASE_HEIGHT_DP
 import com.eza.hyperglow.customization.artworkDisplayConfig
 import com.eza.hyperglow.customization.CustomFontContract
+import com.eza.hyperglow.customization.CardMaterialTuning
+import com.eza.hyperglow.customization.DEFAULT_CARD_MATERIAL
+import com.eza.hyperglow.customization.normalizeCardMaterial
+import com.eza.hyperglow.customization.normalizeCardMaterialTuning
 import com.eza.hyperglow.customization.DEFAULT_SONG_INFO_ARTIST_SIZE_PERCENT
 import com.eza.hyperglow.customization.METADATA_LAYOUT_STACKED
 import com.eza.hyperglow.customization.METADATA_LAYOUT_SINGLE
@@ -147,6 +153,7 @@ import com.eza.hyperglow.root.aod.metadataTextSizeSp
 import com.eza.hyperglow.root.aod.nextLineTextSizeSp
 import com.eza.hyperglow.root.aod.pureMusicDisplayText
 import com.eza.hyperglow.customization.SpectrumSpec
+import com.eza.hyperglow.root.lockscreen.LyricCardMaterialRenderer
 import com.eza.hyperglow.root.aod.resolveAodPalette
 import com.eza.hyperglow.root.aod.resolvedLyricLayoutLineLimit
 import com.eza.hyperglow.root.aod.OriginalLinePath
@@ -287,15 +294,26 @@ internal fun AppearanceLivePreview(
     duetMarkers: Boolean = true,
     artwork: ArtworkDisplayConfig = artworkDisplayConfig(profile),
     hideCreditLines: Boolean = false,
+    /**
+     * false = 使用固定演示快照而不是正在播放的歌词；预设列表卡片用，避免每张卡片都订阅
+     * 实时歌词并把同一首歌画 N 遍。
+     */
+    useLiveSnapshot: Boolean = true,
+    /** false = 演示行不轮播；卡片缩略图只需要一帧，详情页保持 true。 */
+    animateDemo: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val live = collectLiveSnapshot(
-        metadataParts,
-        metadataSeparators,
-        duetMarkers,
-        profile.hideAlbumWhenSameAsTitle,
-        hideCreditLines
-    )
+    val live = if (useLiveSnapshot) {
+        collectLiveSnapshot(
+            metadataParts,
+            metadataSeparators,
+            duetMarkers,
+            profile.hideAlbumWhenSameAsTitle,
+            hideCreditLines
+        )
+    } else {
+        null
+    }
     LyricPreviewSurface(
         profile = profile,
         scenario = scenario,
@@ -303,6 +321,7 @@ internal fun AppearanceLivePreview(
         metadataParts = metadataParts,
         metadataSeparators = metadataSeparators,
         artwork = artwork,
+        animateDemo = animateDemo,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -537,6 +556,7 @@ private fun LyricPreviewSurface(
     metadataParts: String,
     metadataSeparators: String,
     artwork: ArtworkDisplayConfig = artworkDisplayConfig(profile),
+    animateDemo: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     // 有实时歌词时跟随最新快照;否则用循环播放的演示快照,让预览始终可见且持续更新。
@@ -545,7 +565,8 @@ private fun LyricPreviewSurface(
     val snapshot = (live ?: collectDemoSnapshot(
         metadataParts,
         metadataSeparators,
-        profile.hideAlbumWhenSameAsTitle
+        profile.hideAlbumWhenSameAsTitle,
+        animate = animateDemo
     )).applyNoLyricsBehavior(profile)
     // 实时时钟:有实时快照时逐帧外推真实播放位置(见 [rememberLivePreviewPosition]),
     // 预览的扫光/逐字随真实歌词时间;演示态为 null,行为不变。
@@ -680,12 +701,51 @@ private fun LyricPreviewSurface(
         // 锁屏卡片背景(息屏强制无卡片背景)。卡片背景铺满面板,面板高度随歌词内容自适应,
         // 与实机卡片背景(AdaptiveLyricCardBackgroundView)随内容收缩的语义一致。
         if (profile.backgroundStyle == "card") {
+            val density = LocalDensity.current.density
+            val materialRenderer = remember(density) { LyricCardMaterialRenderer(density) }
+            val material = normalizeCardMaterial(profile.cardMaterial)
+            val materialTuning = normalizeCardMaterialTuning(profile.cardMaterialTuning)
+            val cardFill = if (material == DEFAULT_CARD_MATERIAL) {
+                previewCardColor(profile.cardColor, profile.cardAlpha)
+            } else {
+                // 玻璃材质不注入卡片颜色/透明度;预览没有壁纸模糊,用近似半透明底。
+                previewGlassColor()
+            }
             Box(
                 Modifier
                     .matchParentSize()
                     .padding(4.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(previewCardColor(profile.cardColor, profile.cardAlpha))
+                    .drawBehind {
+                        // 材质层复用 SystemUI 卡片渲染器,预览与锁屏同源
+                        // (固定光位,预览不做传感器倾斜,也没有实机壁纸模糊)。
+                        val radius = 14.dp.toPx()
+                        drawRoundRect(
+                            color = cardFill,
+                            cornerRadius = CornerRadius(radius, radius)
+                        )
+                        if (material != DEFAULT_CARD_MATERIAL) {
+                            previewMaterialTint(materialTuning)?.let { tint ->
+                                drawRoundRect(
+                                    color = tint,
+                                    cornerRadius = CornerRadius(radius, radius)
+                                )
+                            }
+                            val angle = materialTuning.lightDirection * Math.PI.toFloat() / 180f
+                            drawIntoCanvas { canvas ->
+                                materialRenderer.draw(
+                                    canvas = canvas.nativeCanvas,
+                                    bounds = RectF(0f, 0f, size.width, size.height),
+                                    cornerRadiusPx = radius,
+                                    materialToken = material,
+                                    hdrHighlight = profile.cardHdrHighlight,
+                                    lightX = kotlin.math.cos(angle),
+                                    lightY = kotlin.math.sin(angle),
+                                    tuning = materialTuning
+                                )
+                            }
+                        }
+                    }
             )
         }
         Column(
@@ -1312,20 +1372,23 @@ private fun PreviewSpectrum(
         for (value in display) if (value > maxValue) maxValue = value
         if (maxValue < 0.004f) return@Canvas
 
-        val areaHeight = if (background) size.height * 0.85f else size.height
+        val edgeInset = 6.dp.toPx()
+        val drawWidth = (size.width - edgeInset * 2f).coerceAtLeast(1f)
+        val contentHeight = (size.height - edgeInset * 2f).coerceAtLeast(1f)
+        val areaHeight = if (background) contentHeight * 0.85f else contentHeight
         if (areaHeight <= 0f) return@Canvas
-        val baseTop = if (background) (size.height - areaHeight) / 2f else 0f
+        val baseTop = edgeInset + if (background) (contentHeight - areaHeight) / 2f else 0f
         val yFraction = spectrum.yOffsetPercent.coerceIn(-50, 50) / 100f
         // 与实机一样整体平移；不再把 areaTop 钳回 baseTop（否则背景层高度=歌词框时
         // 上下都没有余量，滑块看起来完全无效）。
-        val areaTop = baseTop + size.height * yFraction
+        val areaTop = baseTop + contentHeight * yFraction
         val areaBottom = areaTop + areaHeight
         val amplitude = if (background) 0.85f else 1f
-        val gap = (size.width * 0.35f / bars).coerceAtLeast(1f)
-        val barWidth = ((size.width - gap * (bars - 1)) / bars)
+        val gap = (drawWidth * 0.35f / bars).coerceAtLeast(1f)
+        val barWidth = ((drawWidth - gap * (bars - 1)) / bars)
             .coerceAtLeast(1f)
         val totalWidth = barWidth * bars + gap * (bars - 1)
-        val startX = (size.width - totalWidth) / 2f
+        val startX = edgeInset + (drawWidth - totalWidth) / 2f
         val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
             colors = listOf(paintStart, paintEnd),
             startY = areaBottom,
@@ -1344,8 +1407,8 @@ private fun PreviewSpectrum(
                 val center = (areaTop + areaBottom) / 2f
                 drawLine(
                     color = baseStart.copy(alpha = alpha * 0.35f),
-                    start = Offset(0f, center),
-                    end = Offset(size.width, center),
+                    start = Offset(edgeInset, center),
+                    end = Offset(size.width - edgeInset, center),
                     strokeWidth = 1.dp.toPx()
                 )
                 for (index in 0 until bars) {
@@ -1363,9 +1426,9 @@ private fun PreviewSpectrum(
 
             "line" -> {
                 val path = Path()
-                val step = if (bars <= 1) 0f else size.width / (bars - 1)
+                val step = if (bars <= 1) 0f else drawWidth / (bars - 1)
                 for (index in 0 until bars) {
-                    val x = index * step
+                    val x = edgeInset + index * step
                     val y = areaBottom - display[index].coerceIn(0f, 1f) *
                         areaHeight * amplitude
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
@@ -1880,6 +1943,23 @@ internal fun previewCardColor(cardColor: String, cardAlpha: Int): ComposeColor {
     // 卡片色与实机 AdaptiveLyricCardBackgroundView.cardColorRgb 同一 token 映射,alpha 由 cardAlpha 单独控制。
     val rgb = cardColorRgb(cardColor) and 0x00FFFFFF
     return ComposeColor(0xFF000000.toInt() or rgb).copy(alpha = cardAlpha.coerceIn(0, 100) / 100f)
+}
+
+/** 玻璃材质的预览近似底色:不使用 cardColor/cardAlpha,只给一层固定的中性半透明底。 */
+internal fun previewGlassColor(): ComposeColor =
+    ComposeColor(0xFF000000.toInt()).copy(alpha = 0.32f)
+
+/** 材质页 blendColor/blendOpacity 的预览近似(柔光档叠 transparency)。 */
+internal fun previewMaterialTint(tuning: CardMaterialTuning): ComposeColor? {
+    if (tuning.blendOpacity <= 0) return null
+    val base = runCatching {
+        android.graphics.Color.parseColor(tuning.blendColor)
+    }.getOrDefault(android.graphics.Color.WHITE)
+    val transparency = (1f + tuning.transparency.coerceIn(-50f, 50f) / 100f).coerceIn(0f, 1f)
+    val alpha = tuning.blendOpacity.coerceIn(0, 100) / 100f *
+        (android.graphics.Color.alpha(base) / 255f) * transparency
+    if (alpha <= 0f) return null
+    return ComposeColor(base).copy(alpha = alpha.coerceIn(0f, 1f))
 }
 
 /** 预览主歌词行布局:行断点来自共享引擎,基线/对齐 X 按实机行距公式解析。 */
