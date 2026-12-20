@@ -135,6 +135,45 @@ class PureMusicLyricsTest {
     }
 
     @Test
+    fun pendingLyricsSuppressEmptyRowsFallback() {
+        // 源已声明「歌词还没到」(SuperLyric 首句前 metadata-only / LyricInfo 空 payload 窗口):
+        // 空行兜底必须让路,否则长前奏、慢网络的曲目会先闪一段纯音乐占位。
+        assertFalse(
+            resolvePureMusicEnhanced(
+                fullSongRows = null,
+                currentLine = "",
+                durationMs = 240_000L,
+                positionMs = 30_000L,
+                playing = true,
+                producerNoLyrics = true,
+                lyricPending = true
+            )
+        )
+        assertFalse(
+            resolvePureMusicEnhanced(
+                fullSongRows = emptyList(),
+                currentLine = "",
+                durationMs = 240_000L,
+                positionMs = 30_000L,
+                playing = true,
+                lyricPending = true
+            )
+        )
+        // 标记文本是真实歌词行:即使源同时声明 pending 也照常判定。
+        assertTrue(
+            resolvePureMusicEnhanced(
+                fullSongRows = listOf(row("纯音乐请欣赏")),
+                currentLine = "纯音乐请欣赏",
+                durationMs = 240_000L,
+                positionMs = 30_000L,
+                playing = true,
+                producerNoLyrics = true,
+                lyricPending = true
+            )
+        )
+    }
+
+    @Test
     fun producerNoLyricsFoldDetectsAfterConfirmWindow() {
         // Lyricon lines=0 主路径:它对空歌词不产出快照(fullSongSnapshot 返回 null),
         // 增强判定走 producer 歌级声明 lyricKind == NONE + 当前行空白。
@@ -146,6 +185,61 @@ class PureMusicLyricsTest {
                 positionMs = PURE_MUSIC_EMPTY_ROWS_CONFIRM_MS,
                 playing = true,
                 producerNoLyrics = true
+            )
+        )
+    }
+
+    @Test
+    fun timedLyricsTrackWithoutActiveLineIsNotPureMusic() {
+        // HMC/LyricInfo 在前奏/尾奏/长间奏里没有活动行时 lyricKind 可能为 NONE + line 空白,
+        // 但曲目本身有带时间轴的歌词行(hasTimedLyrics=true):不能按纯音乐显示占位,
+        // 否则 AOD 会在歌曲中途闪一下「纯音乐，请欣赏」再跳回歌词。
+        assertFalse(
+            resolvePureMusicEnhanced(
+                fullSongRows = null,
+                currentLine = "",
+                durationMs = 219_670L,
+                positionMs = 60_000L,
+                playing = true,
+                producerNoLyrics = true,
+                hasTimedLyrics = true
+            )
+        )
+        // 标记文本命中仍然优先于 hasTimedLyrics(真的是纯音乐标记行).
+        assertTrue(
+            resolvePureMusicEnhanced(
+                fullSongRows = null,
+                currentLine = "纯音乐请欣赏",
+                durationMs = 219_670L,
+                positionMs = 60_000L,
+                playing = true,
+                producerNoLyrics = true,
+                hasTimedLyrics = true
+            )
+        )
+        // 真无歌词曲目(没有任何 timed 行)仍走纯音乐识别.
+        assertTrue(
+            resolvePureMusicEnhanced(
+                fullSongRows = null,
+                currentLine = "",
+                durationMs = 41_500L,
+                positionMs = PURE_MUSIC_EMPTY_ROWS_CONFIRM_MS,
+                playing = true,
+                producerNoLyrics = true,
+                hasTimedLyrics = false
+            )
+        )
+        // 已有非空整首快照时,producer 在尾奏报 NONE/空行也不能推翻「有歌词」的事实
+        // (LyricInfo 尾奏/长间奏曾因此闪纯音乐占位).
+        assertFalse(
+            resolvePureMusicEnhanced(
+                fullSongRows = listOf(row("普通歌词")),
+                currentLine = "",
+                durationMs = 240_000L,
+                positionMs = 200_000L,
+                playing = true,
+                producerNoLyrics = true,
+                hasTimedLyrics = false
             )
         )
     }

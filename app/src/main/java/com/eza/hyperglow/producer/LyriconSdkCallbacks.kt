@@ -113,22 +113,27 @@ internal fun LyriconLyricProducer.createPlayerListener(): ActivePlayerListener =
         override fun onActiveProviderChanged(providerInfo: ProviderInfo?) {
             val pkg = providerInfo?.providerPackageName
             val playerPkg = providerInfo?.playerPackageName
-            AppLog.i("LyriconLyricProducer", "provider=$pkg player=$playerPkg")
+            val processPkg = providerInfo?.processName
+            AppLog.i("LyriconLyricProducer", "provider=$pkg player=$playerPkg process=$processPkg")
             resetStopDetection()
             if (providerInfo == null) {
                 activeProviderPackage = null
                 activePlayerPackage = null
+                activeProviderProcess = null
                 // No active player: clear state, let arbiter fall back / go idle.
                 resetToIdle("onActiveProviderChanged: null (no active player)")
             } else {
                 // issue #64:provider 切换后 SDK 应补发 onSongChanged;若始终不到(歌曲
-                // 通道半死),歌曲侧看门狗会在宽限期后强制重建订阅。相同包名的重复回调
-                // 不重开宽限。
-                if (pkg != activeProviderPackage) {
+                // 通道半死),歌曲侧看门狗会在宽限期后强制重建订阅。相同 **身份** 的重复
+                // 回调不重开宽限。身份按 SDK 的 ProviderInfo 口径包含 processName:同一
+                // provider 包的另一个进程(或进程重建后同名进程)是一次新的会话,歌曲
+                // 通道需要重新等待,否则半死状态会被当成「还在同一会话」而永不重连。
+                if (pkg != activeProviderPackage || processPkg != activeProviderProcess) {
                     providerSyncPendingSinceMs = clock()
                 }
                 activeProviderPackage = pkg
                 activePlayerPackage = playerPkg
+                activeProviderProcess = processPkg
                 // 当前音频源不是音乐(视频应用等):整体释放,后续 onSongChanged 一并忽略
                 // (见 createPlayerListener.onSongChanged)。视频播放不触发歌词显示。
                 if (!activeSourceEligible()) {
@@ -173,9 +178,10 @@ internal fun LyriconLyricProducer.createPlayerListener(): ActivePlayerListener =
             } else {
                 normalized
             }
-            // 记录本次回调前的歌曲身份:补发窗口内若 id 变了,说明切歌恰落在订阅/重连窗口,
+            // 记录本次回调前的歌曲身份:补发窗口内若身份变了,说明切歌恰落在订阅/重连窗口,
             // 旧歌时间线必须作废(见下方 issue #56 分支)。
-            val priorSongId = currentSong?.id
+            val priorSong = currentSong
+            val priorSongId = priorSong?.id
             currentSong = current
             // issue #64:歌曲通道恢复 —— 结束缺席纪元与 provider 等歌宽限,复位去重日志。
             songAbsentSinceMs = -1L
@@ -216,7 +222,17 @@ internal fun LyriconLyricProducer.createPlayerListener(): ActivePlayerListener =
             // 但补发携带的歌与上一首不同(切歌恰好落在订阅/重连窗口内)时,旧歌时间线必须
             // 作废:归零并登记旧末位置精确拒收。门控仍保持敞开 —— 新歌可能已播到歌中途,
             // 首个真实位置仍须直接采信(与重同步同语义,只是时间轴基准换到新歌)。
-            val songChangedAcrossReconnect = priorSongId != null && priorSongId != song.id
+            //
+            // 身份比较不能只看 id:网易云等源的 Lyricon Song.id 常为 null,只看 id 会把
+            // 「重连窗口内切到另一首 id=null 的新歌」误判成重同步,保留上一首的末位置
+            // (往往已超过新歌时长 → 新歌在 AOD 里整段卡在歌尾/占位,直到回调恢复)。
+            // id 缺失时退回 (name, artist, duration) 判定。
+            val songChangedAcrossReconnect = priorSong != null && when {
+                priorSong.id != null || current.id != null -> priorSong.id != current.id
+                else -> priorSong.name != current.name ||
+                    priorSong.artist != current.artist ||
+                    priorSong.duration != current.duration
+            }
             if (songChangedInSession || songChangedAcrossReconnect) {
                 // Reset position tracking for the new song. The shared memory may still hold the
                 // previous song's position until the player writes the new one, which caused the

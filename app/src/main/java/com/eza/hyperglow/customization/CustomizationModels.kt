@@ -2,6 +2,7 @@ package com.eza.hyperglow.customization
 
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
+import kotlin.math.pow
 
 @Serializable
 data class CustomizationDocument(
@@ -96,6 +97,17 @@ data class SurfaceProfile(
      * (接受溢出/裁切,与 overflow=Clip 口径一致)。
      */
     val secondaryAutoSize: Boolean = true,
+    /**
+     * 主歌词自适应大小(每个 surface 独立):按实测字数/宽度缩放主歌词字号,使其放进
+     * 「歌词行数」设定(Clip 档固定一行),缩放幅度限制在
+     * [lyricAutoSizeMinPercent]..[lyricAutoSizeMaxPercent]。默认关,关闭时沿用历史字号档。
+     * 行数档为「不限制」(0)且 Wrap 时不介入(没有行数上限可适配)。
+     */
+    val lyricAutoSize: Boolean = false,
+    /** 主歌词自适应大小允许的最小字号百分比(50..100),见 [lyricAutoSize]。 */
+    val lyricAutoSizeMinPercent: Int = LYRIC_AUTO_SIZE_MIN_PERCENT_DEFAULT,
+    /** 主歌词自适应大小允许的最大字号百分比(100..200),见 [lyricAutoSize]。 */
+    val lyricAutoSizeMaxPercent: Int = LYRIC_AUTO_SIZE_MAX_PERCENT_DEFAULT,
     val lyricLineLimit: Int = DEFAULT_LYRIC_LINE_LIMIT,
     /** Show the upcoming next lyric line dimmed below the active line. */
     val showNextLine: Boolean = false,
@@ -218,6 +230,72 @@ data class SurfaceProfile(
     val fontFamily: String = "spotify",
     val animation: String = "Gradient",
     /**
+     * 多行歌词栈(AMLL 风格):锁屏面用前后行堆叠绘制,而不是单行焦点。仅锁屏消费;
+     * 息屏仍走 canvas 单行。见 [com.eza.hyperglow.root.lockscreen.HmcLyricStackView]。
+     */
+    val multiLineLyrics: Boolean = false,
+    /**
+     * 多行歌词栈:当前行上方保留的已唱行数(0-[MULTI_LINE_HISTORY_LINES_MAX],默认 1,
+     * 与历史行为一致)。仅锁屏多行栈消费;0 = 只显示当前行与未唱行。
+     */
+    val multiLineHistoryLines: Int = MULTI_LINE_HISTORY_LINES_DEFAULT,
+    /**
+     * 多行歌词栈:当前行下方显示的未唱行数(0-[MULTI_LINE_NEXT_LINES_MAX],默认 1)。
+     * 第 2 行起的未唱行需要歌词源提供后续行(见 wire 的 upcomingLines),不足时按实际条数显示。
+     */
+    val multiLineNextLines: Int = MULTI_LINE_NEXT_LINES_DEFAULT,
+    /**
+     * 多行歌词栈的背景虚化(API 37 的 SurfaceView 模糊区域):
+     * [MULTI_LINE_BLUR_OFF] / [MULTI_LINE_BLUR_FULLSCREEN] / [MULTI_LINE_BLUR_LYRICS]。
+     * 仅锁屏多行栈消费;低版本系统自动忽略。
+     */
+    val multiLineBlur: String = MULTI_LINE_BLUR_OFF,
+    /**
+     * 多行栈行间距(额外 dp,[MULTI_LINE_LINE_SPACING_MIN]..[MULTI_LINE_LINE_SPACING_MAX],
+     * 默认 0 = 历史间距;负值收紧行距)。叠加在每行基础槽位高度之上。
+     */
+    val multiLineLineSpacing: Int = MULTI_LINE_LINE_SPACING_DEFAULT,
+    /**
+     * 当前演唱行在锁屏多行栈中的纵向锚点百分比(10..90,默认 55 = 历史位置):
+     * 百分比相对多行栈可视高度,越大越靠下。仅锁屏多行栈消费。
+     */
+    val multiLineActiveYPercent: Int = MULTI_LINE_ACTIVE_Y_PERCENT_DEFAULT,
+    /**
+     * 其他歌词随距离虚化:非当前行距离当前行越远,文字模糊越强(景深效果)。默认关。
+     */
+    val multiLineDistanceBlur: Boolean = false,
+    /**
+     * 多行栈背景虚化强度比例(50..200,默认 100)。按比例缩放 API 37 的模糊半径
+     * (全屏/歌词后两档同用),100 = 历史半径。
+     */
+    val multiLineBlurScalePercent: Int = MULTI_LINE_BLUR_SCALE_DEFAULT,
+    /**
+     * 其他歌词距离虚化开始行(1..[MULTI_LINE_DISTANCE_BLUR_START_MAX],默认 1):
+     * 距离当前行达到该行数才开始虚化,1 = 紧邻的已唱/未唱行即开始(历史行为)。
+     */
+    val multiLineDistanceBlurStartLine: Int = MULTI_LINE_DISTANCE_BLUR_START_DEFAULT,
+    /**
+     * 歌词背景自动压暗比例(0..200%,默认 100):在材质亮度曲线结果上再乘的比例,
+     * 0 关闭压暗,100 保持原值,200 最多压到两倍。仅锁屏多行背景虚化层消费。
+     */
+    val multiLineDarkenPercent: Int = MULTI_LINE_DARKEN_PERCENT_DEFAULT,
+    /** 多行歌词整体字号比例(50..200%,默认 100),同时作用于在唱行与已唱/未唱行。 */
+    val multiLineTextSizePercent: Int = MULTI_LINE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 在唱行字号比例(50..200%,默认 100),叠加在整体字号上,仅作用于当前演唱行。 */
+    val multiLineActiveTextSizePercent: Int = MULTI_LINE_ACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 已唱/未唱行字号比例(50..200%,默认 100),叠加在整体字号上,作用于非当前行。 */
+    val multiLineInactiveTextSizePercent: Int = MULTI_LINE_INACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 多行歌词文字投影开关(默认开,保持历史柔光投影观感)。 */
+    val multiLineTextShadow: Boolean = MULTI_LINE_TEXT_SHADOW_DEFAULT,
+    /** 时钟在歌词/岛可见时收缩让位;null = 跟随 [multiLineLyrics]。 */
+    val clockCollapse: Boolean? = null,
+    /** 锁屏胶囊总开关(媒体 + 通知);null = 跟随 [multiLineLyrics]。 */
+    val musicIsland: Boolean? = null,
+    /** 岛的上拉/下拉/点按手势;null = 跟随 [multiLineLyrics]。 */
+    val islandGestures: Boolean? = null,
+    /** 媒体卡标题点击播放/暂停;null = 跟随 [multiLineLyrics]。 */
+    val mediaCardTitleTap: Boolean? = null,
+    /**
      * 自定义单词效果(声明式动画 DSL,见 [WordEffectSpec])。非 null 时覆盖 [animation]
      * 的三档内置分支,由共享解释器逐词求值;null = 使用内置档,行为逐值不变。
      * 随配置文档/配置备份保存,并随 `CompiledCustomizationBundleCodec` 的 JSON 配置通道
@@ -320,6 +398,8 @@ data class CompiledCustomization(
     val lockscreenKeepAwake: Boolean = false,
     val raiseToAod: Boolean = false,
     val suppressLockscreenEditorLongPress: Boolean = false,
+    /** 隐藏锁屏指纹图案与呼吸动画;App 端开关,随配置下发到 SystemUI 的 FingerprintHider。 */
+    val hideFingerprint: Boolean = false,
     /**
      * 「歌词固定在音乐卡下方」:媒体卡可见时歌词卡钉在卡下,通知栈下移;
      * 默认关闭,关闭时走原有避让布局。
@@ -384,6 +464,42 @@ data class CompiledSurfaceProfile(
     val textSizeCustom: Int,
     val fontFamily: String,
     val animation: String,
+    /** 多行歌词栈开关,由 [SurfaceProfile.multiLineLyrics] 编译而来;仅锁屏消费。 */
+    val multiLineLyrics: Boolean = false,
+    /** 多行栈已唱行数,由 [SurfaceProfile.multiLineHistoryLines] 归一化编译而来。 */
+    val multiLineHistoryLines: Int = MULTI_LINE_HISTORY_LINES_DEFAULT,
+    /** 多行栈未唱行数,由 [SurfaceProfile.multiLineNextLines] 归一化编译而来。 */
+    val multiLineNextLines: Int = MULTI_LINE_NEXT_LINES_DEFAULT,
+    /** 多行栈背景虚化档,由 [SurfaceProfile.multiLineBlur] 归一化编译而来。 */
+    val multiLineBlur: String = MULTI_LINE_BLUR_OFF,
+    /** 多行栈行间距(额外 dp),由 [SurfaceProfile.multiLineLineSpacing] 归一化编译而来。 */
+    val multiLineLineSpacing: Int = MULTI_LINE_LINE_SPACING_DEFAULT,
+    /** 在唱行纵向锚点百分比,由 [SurfaceProfile.multiLineActiveYPercent] 归一化编译而来。 */
+    val multiLineActiveYPercent: Int = MULTI_LINE_ACTIVE_Y_PERCENT_DEFAULT,
+    /** 其他歌词随距离虚化开关,由 [SurfaceProfile.multiLineDistanceBlur] 编译而来。 */
+    val multiLineDistanceBlur: Boolean = false,
+    /** 背景虚化半径比例(%),由 [SurfaceProfile.multiLineBlurScalePercent] 归一化编译而来。 */
+    val multiLineBlurScalePercent: Int = MULTI_LINE_BLUR_SCALE_DEFAULT,
+    /** 距离虚化开始行,由 [SurfaceProfile.multiLineDistanceBlurStartLine] 归一化编译而来。 */
+    val multiLineDistanceBlurStartLine: Int = MULTI_LINE_DISTANCE_BLUR_START_DEFAULT,
+    /** 背景压暗比例(%),由 [SurfaceProfile.multiLineDarkenPercent] 归一化编译而来。 */
+    val multiLineDarkenPercent: Int = MULTI_LINE_DARKEN_PERCENT_DEFAULT,
+    /** 整体字号比例(%),由 [SurfaceProfile.multiLineTextSizePercent] 归一化编译而来。 */
+    val multiLineTextSizePercent: Int = MULTI_LINE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 在唱行字号比例(%),由 [SurfaceProfile.multiLineActiveTextSizePercent] 归一化编译而来。 */
+    val multiLineActiveTextSizePercent: Int = MULTI_LINE_ACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 已唱/未唱行字号比例(%),由 [SurfaceProfile.multiLineInactiveTextSizePercent] 归一化编译而来。 */
+    val multiLineInactiveTextSizePercent: Int = MULTI_LINE_INACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
+    /** 文字投影开关,由 [SurfaceProfile.multiLineTextShadow] 编译而来。 */
+    val multiLineTextShadow: Boolean = MULTI_LINE_TEXT_SHADOW_DEFAULT,
+    /** 时钟收缩开关;仅在多行歌词启用时编译为开。 */
+    val clockCollapse: Boolean = false,
+    /** 胶囊总开关(媒体 + 通知),由 [SurfaceProfile.musicIsland] 编译。 */
+    val musicIsland: Boolean = false,
+    /** 岛手势开关,由 [SurfaceProfile.islandGestures] 编译。 */
+    val islandGestures: Boolean = false,
+    /** 媒体卡标题点击开关,由 [SurfaceProfile.mediaCardTitleTap] 编译。 */
+    val mediaCardTitleTap: Boolean = false,
     /** 自定义单词效果;由 [SurfaceProfile.wordEffect] 经 [normalizeWordEffectSpec] 编译而来。 */
     val wordEffect: WordEffectSpec? = null,
     val glow: String,
@@ -425,6 +541,12 @@ data class CompiledSurfaceProfile(
     val secondaryTextSizePercent: Int = SECONDARY_TEXT_SIZE_PERCENT_DEFAULT,
     /** 辅助文字自适应大小,见 [SurfaceProfile.secondaryAutoSize]。 */
     val secondaryAutoSize: Boolean = true,
+    /** 主歌词自适应大小,见 [SurfaceProfile.lyricAutoSize]。 */
+    val lyricAutoSize: Boolean = false,
+    /** 主歌词自适应最小字号百分比,见 [SurfaceProfile.lyricAutoSizeMinPercent]。 */
+    val lyricAutoSizeMinPercent: Int = LYRIC_AUTO_SIZE_MIN_PERCENT_DEFAULT,
+    /** 主歌词自适应最大字号百分比,见 [SurfaceProfile.lyricAutoSizeMaxPercent]。 */
+    val lyricAutoSizeMaxPercent: Int = LYRIC_AUTO_SIZE_MAX_PERCENT_DEFAULT,
     val lyricLineLimit: Int = DEFAULT_LYRIC_LINE_LIMIT,
     /** Show the upcoming next lyric line dimmed below the active line. */
     val showNextLine: Boolean = false,
@@ -481,6 +603,20 @@ const val CURRENT_CUSTOMIZATION_VERSION = 1
 const val DEFAULT_LYRIC_LINE_LIMIT = 3
 const val NO_LYRIC_LINE_LIMIT = 0
 
+/** 主歌词自适应字号允许范围:两端均可调 50..200%(100=基准字号),上下限可自由设定。 */
+const val LYRIC_AUTO_SIZE_MIN_PERCENT_MIN = 50
+const val LYRIC_AUTO_SIZE_MIN_PERCENT_MAX = 200
+const val LYRIC_AUTO_SIZE_MAX_PERCENT_MIN = 50
+const val LYRIC_AUTO_SIZE_MAX_PERCENT_MAX = 200
+const val LYRIC_AUTO_SIZE_MIN_PERCENT_DEFAULT = 70
+const val LYRIC_AUTO_SIZE_MAX_PERCENT_DEFAULT = 100
+
+internal fun normalizeLyricAutoSizeMinPercent(value: Int): Int =
+    value.coerceIn(LYRIC_AUTO_SIZE_MIN_PERCENT_MIN, LYRIC_AUTO_SIZE_MIN_PERCENT_MAX)
+
+internal fun normalizeLyricAutoSizeMaxPercent(value: Int): Int =
+    value.coerceIn(LYRIC_AUTO_SIZE_MAX_PERCENT_MIN, LYRIC_AUTO_SIZE_MAX_PERCENT_MAX)
+
 /** 锁屏歌词卡片背景色可选 token。 */
 val CARD_COLOR_VALUES = setOf("black", "dark_gray", "white", "accent", "blur")
 const val DEFAULT_CARD_ALPHA = 85
@@ -502,6 +638,23 @@ const val CARD_MATERIAL_GAUSSIAN = "gaussian"
 const val CARD_MATERIAL_HIGHLIGHT = "highlight_glass"
 const val CARD_MATERIAL_LIQUID = "liquid_glass"
 const val CARD_MATERIAL_SOFT = "soft_glass"
+
+/** 材质压暗起始点:从哪一档背景亮度开始进入曲线。 */
+const val DARKEN_START_SHADOW = "shadow"
+const val DARKEN_START_MID = "mid"
+const val DARKEN_START_HIGHLIGHT = "highlight"
+const val DARKEN_START_WHITE = "white"
+
+val DARKEN_START_VALUES = listOf(
+    DARKEN_START_SHADOW,
+    DARKEN_START_MID,
+    DARKEN_START_HIGHLIGHT,
+    DARKEN_START_WHITE
+)
+
+/** 壁纸亮度采样间隔(ms);0 = 每次打开锁屏只采一次。 */
+val DARKEN_SAMPLE_VALUES = listOf(0, 500, 1000, 2000, 5000)
+const val DEFAULT_DARKEN_SAMPLE_MS = 1000
 const val DEFAULT_CARD_MATERIAL = CARD_MATERIAL_SOLID
 const val DEFAULT_CARD_MATERIAL_ALPHA = 100
 
@@ -539,7 +692,15 @@ data class CardMaterialTuning(
     val dispersion: Int = 18,
     val blendColor: String = "#FFFFFF",
     val blendOpacity: Int = 0,
-    val highlight: Boolean = true
+    val highlight: Boolean = true,
+    /** 白底压暗的最大透明度(0..100);0 关闭自动压暗。 */
+    val whiteDarkenMax: Int = 10,
+    /** 白底压暗灵敏度(0..100):越高越容易被浅色背景触发。 */
+    val whiteDarkenSensitivity: Int = 50,
+    /** 压暗起始点,见 [DARKEN_START_VALUES]。 */
+    val darkenStart: String = DARKEN_START_MID,
+    /** 壁纸亮度采样间隔(ms),见 [DARKEN_SAMPLE_VALUES];0 = 打开时采一次。 */
+    val darkenSampleMs: Int = DEFAULT_DARKEN_SAMPLE_MS
 )
 
 private val MATERIAL_BLEND_COLOR = Regex("""^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$""")
@@ -578,8 +739,37 @@ internal fun normalizeCardMaterialTuning(value: CardMaterialTuning): CardMateria
         dispersion = value.dispersion.coerceIn(0, 100),
         blendColor = normalizeMaterialBlendColor(value.blendColor),
         blendOpacity = value.blendOpacity.coerceIn(0, 100),
-        highlight = value.highlight
+        highlight = value.highlight,
+        whiteDarkenMax = value.whiteDarkenMax.coerceIn(0, 100),
+        whiteDarkenSensitivity = value.whiteDarkenSensitivity.coerceIn(0, 100),
+        darkenStart = value.darkenStart.takeIf { it in DARKEN_START_VALUES }
+            ?: DARKEN_START_MID,
+        darkenSampleMs = value.darkenSampleMs.takeIf { it in DARKEN_SAMPLE_VALUES }
+            ?: DEFAULT_DARKEN_SAMPLE_MS
     )
+}
+
+/**
+ * 材质压暗曲线:背景越亮,曲线斜率越高,压暗增长越快。
+ * - 上限 [CardMaterialTuning.whiteDarkenMax]:纯白背景的最大黑层 alpha
+ * - 灵敏度 [CardMaterialTuning.whiteDarkenSensitivity]:曲线指数 1..3,越高越只压亮部
+ * 返回 0..1 的黑层 alpha,由调用方按“起始点”做空间渐变。
+ */
+internal fun darkenCurveAlpha(luminance: Float, tuning: CardMaterialTuning): Float {
+    val max = tuning.whiteDarkenMax.coerceIn(0, 100) / 100f
+    if (max <= 0f) return 0f
+    val brightness = luminance.coerceIn(0f, 1f)
+    val start = when (tuning.darkenStart) {
+        DARKEN_START_SHADOW -> 0.15f
+        DARKEN_START_HIGHLIGHT -> 0.55f
+        DARKEN_START_WHITE -> 0.75f
+        else -> 0.35f
+    }
+    if (brightness <= start) return 0f
+    val sensitivity = tuning.whiteDarkenSensitivity.coerceIn(0, 100) / 100f
+    val exponent = 1f + sensitivity * 2f
+    val progress = ((brightness - start) / (1f - start)).coerceIn(0f, 1f)
+    return (max * progress.pow(exponent)).coerceIn(0f, 1f)
 }
 
 internal fun normalizeCardAlpha(value: Int): Int = value.coerceIn(0, 100)
@@ -669,6 +859,91 @@ const val TAIL_TIMEOUT_DELAY_SECONDS_DEFAULT = 3
 /** 尾奏超时延迟归一:越界值钳到 [TAIL_TIMEOUT_DELAY_SECONDS_MIN]..[TAIL_TIMEOUT_DELAY_SECONDS_MAX]。 */
 internal fun normalizeTailTimeoutDelaySeconds(value: Int): Int =
     value.coerceIn(TAIL_TIMEOUT_DELAY_SECONDS_MIN, TAIL_TIMEOUT_DELAY_SECONDS_MAX)
+
+/**
+ * 多行歌词栈:当前行上方最多保留的已唱行数。上限取 5 —— 再多行在锁屏带内会互相挤压,
+ * 且滚动距离超过一屏后历史行本来就会移出绘制窗口。
+ */
+const val MULTI_LINE_HISTORY_LINES_MAX = 5
+
+/** 默认保持历史行为(此前固定保留 1 行已唱);用户可在多行页调到 0-5。 */
+const val MULTI_LINE_HISTORY_LINES_DEFAULT = 1
+
+/** 多行歌词栈:当前行下方最多显示的未唱行数;wire 每拍最多携带 5 条后续行。 */
+const val MULTI_LINE_NEXT_LINES_MAX = 5
+const val MULTI_LINE_NEXT_LINES_DEFAULT = 1
+
+internal fun normalizeMultiLineHistoryLines(value: Int): Int =
+    value.coerceIn(0, MULTI_LINE_HISTORY_LINES_MAX)
+
+internal fun normalizeMultiLineNextLines(value: Int): Int =
+    value.coerceIn(0, MULTI_LINE_NEXT_LINES_MAX)
+
+/** 多行栈背景虚化档:off(默认)/ fullscreen(整屏壁纸)/ lyrics(仅歌词行后方)。 */
+const val MULTI_LINE_BLUR_OFF = "off"
+const val MULTI_LINE_BLUR_FULLSCREEN = "fullscreen"
+const val MULTI_LINE_BLUR_LYRICS = "lyrics"
+
+internal fun normalizeMultiLineBlur(value: String): String = when (value) {
+    MULTI_LINE_BLUR_FULLSCREEN, MULTI_LINE_BLUR_LYRICS -> value
+    else -> MULTI_LINE_BLUR_OFF
+}
+
+/** 多行栈行间距:-20..40 额外 dp,默认 0(保持历史行距);负值收紧行距。 */
+const val MULTI_LINE_LINE_SPACING_MIN = -20
+const val MULTI_LINE_LINE_SPACING_MAX = 40
+const val MULTI_LINE_LINE_SPACING_DEFAULT = 0
+
+internal fun normalizeMultiLineLineSpacing(value: Int): Int =
+    value.coerceIn(MULTI_LINE_LINE_SPACING_MIN, MULTI_LINE_LINE_SPACING_MAX)
+
+/**
+ * 在唱行纵向锚点百分比:10..90,默认 55（多行栈历史 ANCHOR=0.55）。下限/上限留出
+ * 半行余量，避免当前行贴边被裁；针对象限相对多行栈自身高度。
+ */
+const val MULTI_LINE_ACTIVE_Y_PERCENT_MIN = 10
+const val MULTI_LINE_ACTIVE_Y_PERCENT_MAX = 90
+const val MULTI_LINE_ACTIVE_Y_PERCENT_DEFAULT = 55
+
+internal fun normalizeMultiLineActiveYPercent(value: Int): Int =
+    value.coerceIn(MULTI_LINE_ACTIVE_Y_PERCENT_MIN, MULTI_LINE_ACTIVE_Y_PERCENT_MAX)
+
+/** 背景虚化半径比例(%):50..200,默认 100(保持历史半径)。 */
+const val MULTI_LINE_BLUR_SCALE_MIN = 50
+const val MULTI_LINE_BLUR_SCALE_MAX = 200
+const val MULTI_LINE_BLUR_SCALE_DEFAULT = 100
+
+internal fun normalizeMultiLineBlurScalePercent(value: Int): Int =
+    value.coerceIn(MULTI_LINE_BLUR_SCALE_MIN, MULTI_LINE_BLUR_SCALE_MAX)
+
+/** 距离虚化开始行:1..6,默认 1(紧邻当前行的已唱/未唱行就开始虚化)。 */
+const val MULTI_LINE_DISTANCE_BLUR_START_MIN = 1
+const val MULTI_LINE_DISTANCE_BLUR_START_MAX = 6
+const val MULTI_LINE_DISTANCE_BLUR_START_DEFAULT = 1
+
+internal fun normalizeMultiLineDistanceBlurStartLine(value: Int): Int =
+    value.coerceIn(MULTI_LINE_DISTANCE_BLUR_START_MIN, MULTI_LINE_DISTANCE_BLUR_START_MAX)
+
+/** 背景自动压暗比例(%):0..200,默认 100(保持原曲线压暗强度)。 */
+const val MULTI_LINE_DARKEN_PERCENT_MIN = 0
+const val MULTI_LINE_DARKEN_PERCENT_MAX = 200
+const val MULTI_LINE_DARKEN_PERCENT_DEFAULT = 100
+
+internal fun normalizeMultiLineDarkenPercent(value: Int): Int =
+    value.coerceIn(MULTI_LINE_DARKEN_PERCENT_MIN, MULTI_LINE_DARKEN_PERCENT_MAX)
+
+/** 多行歌词字号比例(%):50..200,默认 100;整体/在唱/已唱未唱三档同范围。 */
+const val MULTI_LINE_TEXT_SIZE_PERCENT_MIN = 50
+const val MULTI_LINE_TEXT_SIZE_PERCENT_MAX = 200
+const val MULTI_LINE_TEXT_SIZE_PERCENT_DEFAULT = 100
+const val MULTI_LINE_ACTIVE_TEXT_SIZE_PERCENT_DEFAULT = 100
+const val MULTI_LINE_INACTIVE_TEXT_SIZE_PERCENT_DEFAULT = 100
+
+internal fun normalizeMultiLineTextSizePercent(value: Int): Int =
+    value.coerceIn(MULTI_LINE_TEXT_SIZE_PERCENT_MIN, MULTI_LINE_TEXT_SIZE_PERCENT_MAX)
+
+/** 多行歌词文字投影默认开(保持历史柔光投影观感)。 */
+const val MULTI_LINE_TEXT_SHADOW_DEFAULT = true
 
 /** 辅助文字字号倍率下限(相对主行百分比)。 */
 const val SECONDARY_TEXT_SIZE_PERCENT_MIN = 50

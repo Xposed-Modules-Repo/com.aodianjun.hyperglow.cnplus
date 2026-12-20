@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.eza.hyperglow.AppLog
 import com.eza.hyperglow.bridge.SpicyBridgeDocument
 import com.eza.hyperglow.bridge.SpicyBridgeDocumentStore
+import com.eza.hyperglow.bridge.SpicyBridgeRow
 import com.eza.hyperglow.bridge.SpicyBridgeState
 import com.eza.hyperglow.bridge.SpicyBridgeStore
 import com.eza.hyperglow.bridge.SpicyBridgeWord
@@ -165,7 +166,13 @@ class SpicyLyricProducer : LyricProducer {
         // Active row at the sampled position (null during interludes or when there is no timed
         // document). Suppressed entirely under no_lyrics so projection falls back to "🎶".
         val row = timedDocument?.primaryRowAt(position)?.takeUnless { noLyrics }
-        val lineIndex = if (timedDocument != null && row != null) {
+        // 尾奏署名（上游 v0.4 responseCredit）：最后一句领唱结束后 10s 内整段展示，
+        // 优先于尾奏保留的最后一行。只在播放中接管；暂停或 seek 出窗立即让位。
+        val responseCreditLine =
+            if (spicy.playing) responseCreditLineAt(timedDocument, position) else null
+        val lineIndex = if (responseCreditLine != null) {
+            -1
+        } else if (timedDocument != null && row != null) {
             timedDocument.rows.indexOfFirst { it === row }
         } else {
             -1
@@ -175,6 +182,7 @@ class SpicyLyricProducer : LyricProducer {
         // use the producer's `line` field as an untimed fallback one-liner). UNSYNCED is a
         // non-timed document. LINE/SYLLABLE come from the timed document's type.
         val lyricKind = when {
+            responseCreditLine != null -> LyricKind.LINE
             noLyrics || matchedDocument == null -> LyricKind.NONE
             timedDocument == null -> LyricKind.UNSYNCED
             isLineLevelDocumentType(timedDocument.type) -> LyricKind.LINE
@@ -186,13 +194,17 @@ class SpicyLyricProducer : LyricProducer {
         // there is no document at all, keep the ingress `line` so projection's fallback-line
         // branch can use it.
         val hasDocument = matchedDocument != null
-        val line = row?.text ?: if (hasDocument) "" else spicy.line
-        val romanizedLine = row?.romanized ?: if (hasDocument) "" else spicy.romanizedLine
-        val translatedLine = row?.translated ?: if (hasDocument) "" else spicy.translatedLine
+        val line = responseCreditLine ?: (row?.text ?: if (hasDocument) "" else spicy.line)
+        val romanizedLine = if (responseCreditLine != null) "" else
+            row?.romanized ?: if (hasDocument) "" else spicy.romanizedLine
+        val translatedLine = if (responseCreditLine != null) "" else
+            row?.translated ?: if (hasDocument) "" else spicy.translatedLine
 
         // words: null for LINE / no-row / no-document (line-level), non-null only for a SYLLABLE
         // document with an active row (per-word karaoke timing).
-        val words = if (timedDocument != null && row != null &&
+        val words = if (responseCreditLine != null) {
+            null
+        } else if (timedDocument != null && row != null &&
             !isLineLevelDocumentType(timedDocument.type)
         ) {
             row.words.map(::toProducerWord).shiftedByOffset(lyricTimeOffsetMs)
@@ -200,12 +212,12 @@ class SpicyLyricProducer : LyricProducer {
             null
         }
 
-        val nextLineStartMs = timedDocument?.rows?.asSequence()
+        val nextLineStartMs = if (responseCreditLine != null) null else timedDocument?.rows?.asSequence()
             ?.map { it.startMs }
             ?.filter { it > rawPosition }
             ?.minOrNull()
             ?.let { LyricTimeOffset.displayMs(it, lyricTimeOffsetMs) }
-        val nextRow = timedDocument?.rows?.asSequence()
+        val nextRow = if (responseCreditLine != null) null else timedDocument?.rows?.asSequence()
             ?.firstOrNull { it.startMs > rawPosition }
         val nextLineText = nextRow?.text.orEmpty()
         val nextLineRomanized = nextRow?.romanized.orEmpty()
@@ -215,7 +227,7 @@ class SpicyLyricProducer : LyricProducer {
         // 重叠 ≥1s 的另一唱词行;显式伴唱行(role=BACKGROUND)正重叠即加入——短应答不被
         // 一秒门吞掉。纯时间轴判定(见 [selectDuetLineIndex]);间奏行(INTERLUDE)不参与。
         // 显示与否由息屏「显示并发歌词(对唱)」开关在投影层决定(契约:投影不选行,生产者只出候选)。
-        val duetLine = timedDocument?.let { document ->
+        val duetLine = if (responseCreditLine != null) null else timedDocument?.let { document ->
             val primaryIndex = if (row == null) -1 else document.rows.indexOfFirst { it === row }
             val companionIndex = if (primaryIndex < 0) {
                 -1
@@ -226,31 +238,37 @@ class SpicyLyricProducer : LyricProducer {
                             it.startMs,
                             it.endMs,
                             it.role == "INTERLUDE",
-                            it.role == "BACKGROUND"
+                            false
                         )
                     },
                     primaryIndex,
                     position
-                )
+                ) { index ->
+                    val candidate = document.rows[index]
+                    candidate.role != "BACKGROUND" &&
+                        !sameDuetLyricText(candidate.text, row?.text.orEmpty())
+                }
             }
             document.rows.getOrNull(companionIndex)?.let { second ->
-                LyricDuetLine(
-                    text = second.text,
-                    romanized = second.romanized,
-                    translated = second.translated,
-                    alignedRight = second.alignedRight,
-                    alignedRightMarkers = second.alignedRight,
-                    lineStartMs = LyricTimeOffset.displayMs(second.startMs, lyricTimeOffsetMs),
-                    // 与主行同一渲染钳制:fillEndMs 可越行尾,行级扫光窗口不得越过行尾。
-                    lineEndMs = LyricTimeOffset.displayMs(minOf(second.fillEndMs, second.endMs), lyricTimeOffsetMs),
-                    words = if (isLineLevelDocumentType(document.type)) {
-                        emptyList()
-                    } else {
-                        second.words.map(::toProducerWord).shiftedByOffset(lyricTimeOffsetMs)
-                    }
-                )
+                spicyDuetLine(document, second, harmony = false)
             }
         }
+        // 和声/伴唱(role=BACKGROUND)独立走辅助文字车道,不再抢并发行槽位。
+        val harmonyLines = if (responseCreditLine != null) emptyList() else timedDocument?.let { document ->
+            val primary = row ?: return@let emptyList()
+            document.rows
+                .filter { candidate ->
+                    candidate.role == "BACKGROUND" &&
+                        candidate.text.isNotBlank() &&
+                        candidate !== primary &&
+                        minOf(primary.endMs, candidate.endMs) -
+                            maxOf(primary.startMs, candidate.startMs) > 0L &&
+                        !sameDuetLyricText(candidate.text, primary.text)
+                }
+                .sortedBy { it.startMs }
+                .take(com.eza.hyperglow.aod.AodStateWireLimits.MAX_HARMONY_LINES)
+                .map { second -> spicyDuetLine(document, second, harmony = true) }
+        } ?: emptyList()
 
         return LyricProducerState(
             producerId = spicy.producerId,
@@ -287,15 +305,18 @@ class SpicyLyricProducer : LyricProducer {
             ),
             lyricKind = lyricKind,
             // 源显式分侧:Spicy 不用行首标记作身份输入,两套取值一致。
-            alignedRight = row?.alignedRight == true,
-            alignedRightMarkers = row?.alignedRight == true,
-            lineStartMs = row?.startMs?.let { LyricTimeOffset.displayMs(it, lyricTimeOffsetMs) } ?: 0L,
+            alignedRight = responseCreditLine == null && row?.alignedRight == true,
+            alignedRightMarkers = responseCreditLine == null && row?.alignedRight == true,
+            lineStartMs = if (responseCreditLine != null) 0L else
+                row?.startMs?.let { LyricTimeOffset.displayMs(it, lyricTimeOffsetMs) } ?: 0L,
             // 渲染钳制(上游 8422d78):fillEndMs 可能越过本行 endMs(数据源把跨行的填充
             // 计算进去),行级扫光的行窗口不得越过行尾。
-            lineEndMs = row?.let { minOf(it.fillEndMs, it.endMs) }
-                ?.let { LyricTimeOffset.displayMs(it, lyricTimeOffsetMs) } ?: 0L,
-            ruby = row?.ruby?.map { LyricRuby(it.start, it.end, it.reading) } ?: emptyList(),
-            layoutGroups = row?.layoutGroups?.map {
+            lineEndMs = if (responseCreditLine != null) 0L else
+                row?.let { minOf(it.fillEndMs, it.endMs) }
+                    ?.let { LyricTimeOffset.displayMs(it, lyricTimeOffsetMs) } ?: 0L,
+            ruby = if (responseCreditLine != null) emptyList()
+                else row?.ruby?.map { LyricRuby(it.start, it.end, it.reading) } ?: emptyList(),
+            layoutGroups = if (responseCreditLine != null) emptyList() else row?.layoutGroups?.map {
                 LyricLayoutGroup(it.start, it.end, it.kind, it.keepTogether, it.confidence)
             } ?: emptyList(),
             hasTimedLyrics = hasTimedLyrics,
@@ -304,9 +325,31 @@ class SpicyLyricProducer : LyricProducer {
             nextLineRomanized = nextLineRomanized,
             nextLineTranslated = nextLineTranslated,
             duetLine = duetLine,
+            harmonyLines = harmonyLines,
             language = matchedDocument?.language.orEmpty()
         )
     }
+
+    private fun spicyDuetLine(
+        document: SpicyBridgeDocument,
+        row: SpicyBridgeRow,
+        harmony: Boolean
+    ): LyricDuetLine = LyricDuetLine(
+        text = row.text,
+        romanized = row.romanized,
+        translated = row.translated,
+        alignedRight = row.alignedRight,
+        alignedRightMarkers = row.alignedRight,
+        harmony = harmony,
+        lineStartMs = LyricTimeOffset.displayMs(row.startMs, lyricTimeOffsetMs),
+        // 与主行同一渲染钳制:fillEndMs 可越行尾,行级扫光窗口不得越过行尾。
+        lineEndMs = LyricTimeOffset.displayMs(minOf(row.fillEndMs, row.endMs), lyricTimeOffsetMs),
+        words = if (isLineLevelDocumentType(document.type)) {
+            emptyList()
+        } else {
+            row.words.map(::toProducerWord).shiftedByOffset(lyricTimeOffsetMs)
+        }
+    )
 
     private fun toProducerWord(word: SpicyBridgeWord) = LyricWord(
         text = word.text,

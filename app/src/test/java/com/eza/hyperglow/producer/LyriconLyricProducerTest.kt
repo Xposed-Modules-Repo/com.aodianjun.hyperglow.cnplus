@@ -252,8 +252,11 @@ class LyriconLyricProducerTest {
     }
 
     @Test
-    fun translatedLine_prefersTranslationTextOverWords() {
-        // 冗余对同时存在：文本优先，词表只兜底（不覆盖已有译文）。
+    fun translatedLine_isRebuiltFromWordsByModelNormalize() {
+        // 0.1.85 的 RichLyricLine.normalize() 以词表为准重建文本(rebuildTextOrKeep):
+        // 词表非空时,传入的 translation 文本会被词表拼出的内容覆盖。冗余对在 CN+ 侧
+        // 仍按「文本优先、词表兜底」消费(LyricSongRow.effectiveTranslation),但到达
+        // producer 时文本已经与词表一致。
         val song = Song(
             id = "song-both",
             name = "Both Song",
@@ -272,7 +275,7 @@ class LyriconLyricProducerTest {
         producer.playerListener.onSongChanged(song)
         producer.playerListener.onPositionChanged(2_000L)
 
-        assertEquals("文本", producer.state.value!!.translatedLine)
+        assertEquals("词", producer.state.value!!.translatedLine)
     }
 
     @Test
@@ -373,7 +376,7 @@ class LyriconLyricProducerTest {
     }
 
     @Test
-    fun positionWithinSecondLine_selectsLine1WithTwoWords() {
+    fun positionWithinSecondLine_mergesContiguousAsciiFragments() {
         producer.playerListener.onSongChanged(threeLineSong())
         producer.playerListener.onPositionChanged(4_200L) // within line 1 [3500,5000]
 
@@ -382,12 +385,12 @@ class LyriconLyricProducerTest {
         assertEquals("second", state.line)
         val words = state.words
         assertNotNull(words)
-        assertEquals(2, words!!.size)
-        assertEquals("sec", words[0].text)
+        // 0.1.85 的模型规范化会把无空白的 ASCII 片段合并成一个英文词:
+        // "sec" + "ond" → "second"(3500..5000),不再保留两个片段。
+        assertEquals(1, words!!.size)
+        assertEquals("second", words[0].text)
         assertEquals(3_500L, words[0].startMs)
-        assertEquals("ond", words[1].text)
-        assertEquals(4_000L, words[1].startMs)
-        assertEquals(5_000L, words[1].endMs)
+        assertEquals(5_000L, words[0].endMs)
     }
 
     @Test
@@ -427,7 +430,8 @@ class LyriconLyricProducerTest {
         val s1 = producer.state.value!!
         assertEquals(1, s1.lineIndex)
         assertEquals("second", s1.line)
-        assertEquals(2, s1.words!!.size)
+        // 0.1.85 起模型把 "sec"+"ond" 规范化为一个词(见上一个用例)。
+        assertEquals(1, s1.words!!.size)
         // Sequence increments on each emit.
         assertTrue("sequence advances", s1.sequence > s0.sequence)
     }
@@ -507,10 +511,43 @@ class LyriconLyricProducerTest {
 
     // --- 「当前音频源是不是音乐」门控(见 MediaSourcePolicy) ---
 
-    private fun provider(providerPkg: String, playerPkg: String) = ProviderInfo(
+    private fun provider(
+        providerPkg: String,
+        playerPkg: String,
+        processName: String? = null
+    ) = ProviderInfo(
         providerPackageName = providerPkg,
-        playerPackageName = playerPkg
+        playerPackageName = playerPkg,
+        processName = processName
     )
+
+    @Test
+    fun sameProviderPackageInAnotherProcessReopensSongSyncGrace() {
+        // SDK 的 ProviderInfo 身份包含 processName:同一 provider 包换进程是一次新会话,
+        // 歌曲同步宽限必须重开,否则「provider 半死」会被当成同一会话而永不重建订阅。
+        producer.playerListener.onActiveProviderChanged(
+            provider("io.github.proify.lyricon.cmprovider", "com.netease.cloudmusic")
+        )
+        assertEquals(0L, producer.providerSyncPendingSinceMs)
+
+        // 同 provider、同播放器、同进程(均为 null):重复回调不重开宽限。
+        producer.providerSyncPendingSinceMs = 12_345L
+        producer.playerListener.onActiveProviderChanged(
+            provider("io.github.proify.lyricon.cmprovider", "com.netease.cloudmusic")
+        )
+        assertEquals(12_345L, producer.providerSyncPendingSinceMs)
+
+        // 进程变化 → 新会话,宽限重开(测试时钟固定 0L)。
+        producer.playerListener.onActiveProviderChanged(
+            provider(
+                "io.github.proify.lyricon.cmprovider",
+                "com.netease.cloudmusic",
+                "com.netease.cloudmusic:player"
+            )
+        )
+        assertEquals(0L, producer.providerSyncPendingSinceMs)
+        assertEquals("com.netease.cloudmusic:player", producer.activeProviderProcess)
+    }
 
     @Test
     fun musicPlayerPackage_emitsSong() {
@@ -1089,6 +1126,87 @@ class LyriconLyricProducerTest {
     }
 
     @Test
+    fun fastPollWatchdog_staysActiveWhileAodWriterFrozenEvenAfterMediaSessionRecovery() {
+        // AOD 写入端冻结：回调静默，即使看门狗刚用 MediaSession 恢复位置刷新了
+        // lastRealClockMs（真实位置看起来新鲜），只要回调仍静默就必须继续每拍重发，
+        // 否则下一发会落到 5s 之后，被仲裁层判 stale(3s) 切到备用源。
+        assertTrue(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = true,
+                extrapolating = false,
+                lastCallbackMs = 10_000L,
+                lastRealClockMs = 24_000L, // 刚被 MediaSession 恢复刷新
+                now = 25_000L
+            )
+        )
+        // 真实位置停更 1.5s 即触发（1s 快拍留抖动余量）。
+        assertFalse(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = true,
+                extrapolating = false,
+                lastCallbackMs = 24_000L,
+                lastRealClockMs = 23_600L,
+                now = 25_000L
+            )
+        )
+        assertTrue(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = true,
+                extrapolating = false,
+                lastCallbackMs = 24_000L,
+                lastRealClockMs = 23_500L,
+                now = 25_000L
+            )
+        )
+        // 正在外推直接算冻结。
+        assertTrue(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = true,
+                extrapolating = true,
+                lastCallbackMs = 24_900L,
+                lastRealClockMs = 24_900L,
+                now = 25_000L
+            )
+        )
+        // 正常 60Hz 回调播放不触发。
+        assertFalse(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = true,
+                extrapolating = false,
+                lastCallbackMs = 24_983L,
+                lastRealClockMs = 24_983L,
+                now = 25_000L
+            )
+        )
+        // 暂停/未锚定不触发。
+        assertFalse(
+            shouldFastPollWatchdog(
+                playing = false,
+                anchored = true,
+                extrapolating = false,
+                lastCallbackMs = 1_000L,
+                lastRealClockMs = 1_000L,
+                now = 25_000L
+            )
+        )
+        assertFalse(
+            shouldFastPollWatchdog(
+                playing = true,
+                anchored = false,
+                extrapolating = false,
+                lastCallbackMs = 1_000L,
+                lastRealClockMs = 1_000L,
+                now = 25_000L
+            )
+        )
+    }
+
+    @Test
     fun positionExtrapolation_pastSongEnd_holdsLastRealLineWhileWriterStale() {
         // 外推越过歌尾且写入端停写：保持最后真实位置与当前行，后续 stalled 回调不得推进。
         var clockValue = 10_000L
@@ -1216,6 +1334,102 @@ class LyriconLyricProducerTest {
         // 选行逻辑不变(B 仍是「最后一条 begin <= pos」的行),但活动行不得被清空。
         assertEquals(1, state.lineIndex)
         assertEquals("duet", state.line)
+    }
+
+    @Test
+    fun overlappingDuet_emitsSecondRowCandidate() {
+        producer.playerListener.onSongChanged(duetOverlapSong())
+        producer.playerListener.onPositionChanged(6_000L)
+
+        val state = producer.state.value!!
+        assertEquals("duet", state.line)
+        val duet = state.duetLine
+        assertNotNull(duet)
+        assertEquals("lead", duet!!.text)
+        assertEquals(false, duet.harmony)
+        assertEquals(0L, duet.lineStartMs)
+        assertEquals(10_000L, duet.lineEndMs)
+    }
+
+    @Test
+    fun lineSecondaryBackgroundVocal_emitsHarmonyDuetLine() {
+        val song = Song(
+            id = "song-secondary",
+            name = "Secondary Song",
+            artist = "Test Artist",
+            duration = 20_000L,
+            lyrics = listOf(
+                line(0, 10_000, "lead", words = null).copy(
+                    secondary = "(echo)",
+                    secondaryWords = listOf(
+                        word(2_000, 2_800, "(ec"),
+                        word(2_800, 3_600, "ho)")
+                    )
+                )
+            )
+        )
+        producer.playerListener.onSongChanged(song)
+        producer.playerListener.onPositionChanged(2_500L)
+
+        val state = producer.state.value!!
+        // 和声走独立辅助文字车道,不占用对唱并发行槽位。
+        assertNull(state.duetLine)
+        val harmony = state.harmonyLines.single()
+        assertTrue(harmony.harmony)
+        assertEquals("(echo)", harmony.text)
+        assertEquals(2_000L, harmony.lineStartMs)
+        assertEquals(10_000L, harmony.lineEndMs)
+        assertEquals(2, harmony.words.size)
+        assertEquals("(ec", harmony.words[0].text)
+        assertEquals(2_000L, harmony.words[0].startMs)
+        assertEquals(3_600L, harmony.words[1].endMs)
+    }
+
+    @Test
+    fun sameTextSecondaryBackgroundIsNotDuplicated() {
+        val song = Song(
+            id = "song-secondary-same",
+            name = "Secondary Same",
+            artist = "Test Artist",
+            duration = 20_000L,
+            lyrics = listOf(
+                line(0, 10_000, "lead", words = null).copy(
+                    secondary = "(lead)",
+                    secondaryWords = listOf(word(2_000, 3_000, "(lead)"))
+                )
+            )
+        )
+        producer.playerListener.onSongChanged(song)
+        producer.playerListener.onPositionChanged(2_500L)
+        assertNull(producer.state.value!!.duetLine)
+        assertTrue(producer.state.value!!.harmonyLines.isEmpty())
+    }
+
+    @Test
+    fun overlappingRowAndLineSecondaryBackgroundCoexist() {
+        val song = Song(
+            id = "song-secondary-vs-overlap",
+            name = "Secondary Overlap",
+            artist = "Test Artist",
+            duration = 20_000L,
+            lyrics = listOf(
+                line(0, 9_000, "first", words = null),
+                line(4_000, 10_000, "second", words = null).copy(
+                    secondary = "(echo)",
+                    secondaryWords = listOf(word(5_000, 8_000, "(echo)"))
+                )
+            )
+        )
+        producer.playerListener.onSongChanged(song)
+        producer.playerListener.onPositionChanged(5_000L)
+        val state = producer.state.value!!
+        val duet = state.duetLine
+        assertNotNull(duet)
+        assertEquals("first", duet!!.text)
+        assertEquals(false, duet.harmony)
+        val harmony = state.harmonyLines.single()
+        assertEquals("(echo)", harmony.text)
+        assertTrue(harmony.harmony)
     }
 
     @Test
@@ -2102,6 +2316,38 @@ class LyriconLyricProducerTest {
         // 新歌歌中途真实位置(30s)直接采信,门控不误拒。
         producer.playerListener.onPositionChanged(30_000L)
         assertEquals(30_000L, producer.state.value!!.positionMs)
+    }
+
+    @Test
+    fun reSyncWithNullSongIds_resetsWhenNameChangesAndKeepsWhenSameSong() {
+        // 网易云等源 Lyricon Song.id 为 null:重连窗口内切到另一首 id=null 的新歌时,
+        // 不能再按「同歌重同步」保留上一首的末位置(会超过新歌时长 → 新歌卡在歌尾/占位)。
+        val producer = LyriconLyricProducer { 0L }
+        val first = threeLineSong().copy(id = null, name = "第一首")
+        val second = sixtySecondSong().copy(id = null, name = "第二首")
+        producer.playerListener.onSongChanged(first)
+        producer.playerListener.onPositionChanged(6_000L)
+        assertEquals(2, producer.state.value!!.lineIndex)
+
+        producer.connectionListener.onDisconnected(unusedSubscriber)
+        producer.connectionListener.onReconnected(unusedSubscriber)
+        producer.playerListener.onSongChanged(second) // 重连补发携带新歌
+
+        assertEquals(0L, producer.state.value!!.positionMs)
+        assertEquals(-1, producer.state.value!!.lineIndex)
+        // 旧歌末位置残留仍被拒,新歌中途位置直接采信。
+        producer.playerListener.onPositionChanged(6_000L)
+        assertTrue(producer.state.value!!.positionMs < 6_000L)
+        producer.playerListener.onPositionChanged(30_000L)
+        assertEquals(30_000L, producer.state.value!!.positionMs)
+
+        // 同一首(id=null、name/artist/duration 相同)在重连窗口内补发仍是重同步:
+        // 保留已播到的新歌位置,不归零。
+        producer.connectionListener.onDisconnected(unusedSubscriber)
+        producer.connectionListener.onReconnected(unusedSubscriber)
+        producer.playerListener.onSongChanged(second.copy())
+        producer.playerListener.onPositionChanged(31_500L)
+        assertEquals(31_500L, producer.state.value!!.positionMs)
     }
 
     @Test

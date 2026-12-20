@@ -74,7 +74,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarDefaults
@@ -84,19 +83,14 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.TabRowDefaults
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Home
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Settings
-import top.yukonga.miuix.kmp.icon.extended.Tune
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
 
 /** 底部导航项:tab 枚举 + 图标 + 标签资源;悬浮/贴底两种底栏共用同一份清单。 */
 private data class HomeTab(
@@ -353,6 +347,9 @@ internal fun HomeScreen(
     var suppressLockscreenEditorLongPress by remember {
         mutableStateOf(initialConfig.suppressLockscreenEditorLongPress)
     }
+    var hideFingerprint by remember {
+        mutableStateOf(initialConfig.hideFingerprint)
+    }
     var pauseLingerMs by remember { mutableStateOf(initialConfig.pauseLingerMs) }
     var pauseShowContent by remember { mutableStateOf(initialConfig.pauseShowContent) }
     // 「视频/非音乐音频不显示歌词」:识别当前音频源,视频/播客等来源播放期间不显示歌词。
@@ -393,6 +390,27 @@ internal fun HomeScreen(
     // 用 State 承载文档,预览 item 读取该 State,配置一变即触发重绘,无需依赖页面重建。
     var customizationDocument by remember {
         mutableStateOf(CustomizationRepository.loadDocument(context))
+    }
+    // HMC-style lockscreen toggles live in the lockscreen profile; the switches read the
+    // resolved values (an unset toggle follows multi-line, the preset's default).
+    val hmcLockscreenProfile = customizationDocument.profiles[SceneCompiler.SURFACE_LOCKSCREEN]
+    val hmcMultiLine = hmcLockscreenProfile?.multiLineLyrics == true
+    val hmcClockCollapse = hmcMultiLine && (hmcLockscreenProfile?.clockCollapse ?: true)
+    val hmcMusicIsland = hmcLockscreenProfile?.musicIsland ?: hmcMultiLine
+    val hmcIslandGestures = hmcLockscreenProfile?.islandGestures ?: hmcMultiLine
+    val hmcMediaCardTap = hmcLockscreenProfile?.mediaCardTitleTap ?: hmcMultiLine
+    var hmcMultiLineChecked by remember(customizationDocument) { mutableStateOf(hmcMultiLine) }
+    var hmcClockCollapseChecked by remember(customizationDocument) {
+        mutableStateOf(hmcClockCollapse)
+    }
+    var hmcMusicIslandChecked by remember(customizationDocument) {
+        mutableStateOf(hmcMusicIsland)
+    }
+    var hmcIslandGesturesChecked by remember(customizationDocument) {
+        mutableStateOf(hmcIslandGestures)
+    }
+    var hmcMediaCardTapChecked by remember(customizationDocument) {
+        mutableStateOf(hmcMediaCardTap)
     }
     DisposableEffect(context) {
         val prefs = context.getSharedPreferences(
@@ -436,15 +454,15 @@ internal fun HomeScreen(
                 actions = {
                     // 全局搜索:四个 Tab 都可用,索引覆盖设置项、外观逐项与关于页入口。
                     IconButton(onClick = { showGlobalSearch = true }) {
-                        Icon(
-                            imageVector = MiuixIcons.Regular.Search,
+                        AppIcon(
+                            symbol = AppSymbols.Search,
                             contentDescription = stringResource(R.string.search_title),
                             tint = appTopBarTitleColor()
                         )
                     }
                     IconButton(onClick = { showRestartDialog = true }) {
-                        Icon(
-                            imageVector = MiuixIcons.Regular.Refresh,
+                        AppIcon(
+                            symbol = AppSymbols.Refresh,
                             contentDescription =
                                 stringResource(R.string.action_restart_systemui),
                             tint = appTopBarTitleColor()
@@ -456,10 +474,10 @@ internal fun HomeScreen(
         bottomBar = {
             // 悬浮底栏开关(App 外观设置):开=miuix FloatingNavigationBar,关=贴底 NavigationBar。
             val tabs = listOf(
-                HomeTab(SettingsTab.STATUS, MiuixIcons.Regular.Home, R.string.nav_status),
-                HomeTab(SettingsTab.SETTINGS, MiuixIcons.Regular.Settings, R.string.nav_settings),
-                HomeTab(SettingsTab.APP, MiuixIcons.Tune, R.string.nav_app_settings),
-                HomeTab(SettingsTab.ABOUT, MiuixIcons.Info, R.string.nav_about)
+                HomeTab(SettingsTab.STATUS, AppIcons.Home, R.string.nav_status),
+                HomeTab(SettingsTab.SETTINGS, AppIcons.Settings, R.string.nav_settings),
+                HomeTab(SettingsTab.APP, AppIcons.Tune, R.string.nav_app_settings),
+                HomeTab(SettingsTab.ABOUT, AppIcons.Info, R.string.nav_about)
             )
             val itemColors = NavigationBarDefaults.navigationBarItemColors(
                 unselectedContentColor = appControlContentColor(MiuixTheme.colorScheme.onSurfaceContainer),
@@ -468,11 +486,13 @@ internal fun HomeScreen(
             // 玻璃材质开启时,底栏自身容器让位给 backdrop;形状跟 miuix 默认圆角一致
             // (悬浮底栏 50dp 胶囊,贴底底栏为矩形)。
             val glassActive = isAppGlassMaterialActive()
-            val navColor = if (glassActive) Color.Transparent else appNavBarColor()
+            val navGlassStyle = rememberAppGlassComponentStyle(tiltReactive = true)
+            val navBackdrop = LocalAppLayerBackdrop.current
+            val navColor = if (navGlassStyle != null) Color.Transparent else appNavBarColor()
             if (floatingNavBar) {
-                if (glassActive) {
-                    // 悬浮底栏的玻璃只包住真正的胶囊:自定义一圈 Row 作玻璃底,
-                    // 让 FloatingNavigationBar 自身透明,避免整条 bottomBar 被涂成一块。
+                if (navGlassStyle != null && navBackdrop != null) {
+                    // 官方 GlassNavigationBar:胶囊/指示器/拖拽选中都由 miuix 处理,
+                    // 材质仍是本项目的模糊半径、色层与 EdgeStroke 调参。
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -480,32 +500,31 @@ internal fun HomeScreen(
                             .padding(bottom = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .appGlassMaterial(
-                                    RoundedCornerShape(50),
-                                    cornerRadius = 50.dp,
-                                    tiltReactive = true
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            tabs.forEach { entry ->
-                                FloatingNavigationBarItem(
-                                    selected = pagerState.currentPage == entry.tab.ordinal,
-                                    onClick = {
-                                        scope.launch {
-                                            pagerState.animateScrollToPage(entry.tab.ordinal)
-                                        }
-                                    },
+                        GlassNavigationBar(
+                            items = tabs.map { entry ->
+                                val label = stringResource(entry.labelRes)
+                                GlassNavigationItem(
                                     icon = entry.icon,
-                                    label = stringResource(entry.labelRes),
-                                    colors = itemColors
+                                    label = label,
+                                    contentDescription = label
                                 )
-                            }
-                        }
+                            },
+                            selectedIndex = pagerState.currentPage,
+                            onSelect = { index ->
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            },
+                            backdrop = navBackdrop,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                            defaultWindowInsetsPadding = false,
+                            material = navGlassStyle.material,
+                            stroke = navGlassStyle.stroke,
+                            selectedColor = appControlContentColor(
+                                MiuixTheme.colorScheme.onSurfaceContainer
+                            ),
+                            unselectedColor = appControlContentColor(
+                                MiuixTheme.colorScheme.onSurfaceContainer
+                            )
+                        )
                     }
                 } else {
                     FloatingNavigationBar(color = navColor) {
@@ -571,60 +590,75 @@ internal fun HomeScreen(
             Column(Modifier.fillMaxSize()) {
                 if (isSettingsPage) {
                     // 设置页顶部分段选择器:息屏设置 / 锁屏设置 / 其他设置(固定在列表上方)。
-                    val tabGlass = isAppGlassMaterialActive()
-                    TabRow(
-                        tabs = listOf(
-                            stringResource(R.string.settings_section_aod),
-                            stringResource(R.string.settings_section_lockscreen),
-                            stringResource(R.string.settings_section_other)
-                        ),
-                        selectedTabIndex = settingsSectionIndex,
-                        onTabSelected = { settingsSectionIndex = it },
-                        // 接入 App 控件外观体系:自定义控件色/背景图玻璃化/不透明度总控都生效。
-                        // 轨道完全透明(HyperOS 分段控件的做法):只留选中的胶囊浮在页面上,
-                        // 自定义控件色时选中态靠胶囊与页面的实度差呈现,不会出现一条突兀的底条。
-                        colors = TabRowDefaults.tabRowColors(
-                            backgroundColor = Color.Transparent,
+                    val settingsTabs = listOf(
+                        stringResource(R.string.settings_section_aod),
+                        stringResource(R.string.settings_section_lockscreen),
+                        stringResource(R.string.settings_section_other)
+                    )
+                    val tabGlassStyle = rememberAppGlassComponentStyle()
+                    val tabBackdrop = LocalAppLayerBackdrop.current
+                    if (tabGlassStyle != null && tabBackdrop != null) {
+                        // 官方分段玻璃:轨道/指示器/材质过渡交给 miuix-glass,
+                        // blurRadius、色层与 EdgeStroke 仍来自本项目的材质调参。
+                        GlassSegmentedTabRow(
+                            tabs = settingsTabs,
+                            selectedIndex = settingsSectionIndex,
+                            onSelect = { settingsSectionIndex = it },
+                            backdrop = tabBackdrop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    top = innerPadding.calculateTopPadding() + 8.dp,
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    bottom = 4.dp
+                                ),
+                            material = tabGlassStyle.material,
+                            stroke = tabGlassStyle.stroke,
+                            trackColor = Color.Transparent,
+                            indicatorColor = MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
+                            selectedContentColor = appControlContentColor(
+                                MiuixTheme.colorScheme.onBackground
+                            ),
                             contentColor = appControlContentColor(
                                 MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            ),
-                            selectedBackgroundColor = if (tabGlass) {
-                                MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
-                            } else {
-                                appGlassSurface(
+                            )
+                        )
+                    } else {
+                        TabRow(
+                            tabs = settingsTabs,
+                            selectedTabIndex = settingsSectionIndex,
+                            onTabSelected = { settingsSectionIndex = it },
+                            // 接入 App 控件外观体系:自定义控件色/背景图玻璃化/不透明度总控都生效。
+                            // 轨道完全透明(HyperOS 分段控件的做法):只留选中的胶囊浮在页面上。
+                            colors = TabRowDefaults.tabRowColors(
+                                backgroundColor = Color.Transparent,
+                                contentColor = appControlContentColor(
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                ),
+                                selectedBackgroundColor = appGlassSurface(
                                     LocalAppControlColor.current
                                         ?: MiuixTheme.colorScheme.surfaceContainer,
                                     APP_GLASS_NAV_ALPHA
+                                ),
+                                selectedContentColor = appControlContentColor(
+                                    MiuixTheme.colorScheme.onBackground
                                 )
-                            },
-                            selectedContentColor = appControlContentColor(
-                                MiuixTheme.colorScheme.onBackground
-                            )
-                        ),
-                        modifier = Modifier
-                            .padding(
+                            ),
+                            modifier = Modifier.padding(
                                 top = innerPadding.calculateTopPadding() + 8.dp,
                                 start = 12.dp,
                                 end = 12.dp,
                                 bottom = 4.dp
                             )
-                            .then(
-                                if (tabGlass) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(24.dp))
-                                        .appGlassMaterial(
-                                            RoundedCornerShape(24.dp),
-                                            cornerRadius = 24.dp
-                                        )
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
+                        )
+                    }
                 }
                 if (appearanceSurface != null) {
                     LyricAppearanceSection(
                         surface = appearanceSurface,
+                        multiLineStyle = appearanceSurface == SceneCompiler.SURFACE_LOCKSCREEN &&
+                            hmcMultiLineChecked,
                         contentPadding = PaddingValues(
                             top = 8.dp,
                             bottom = innerPadding.calculateBottomPadding() + 20.dp
@@ -697,6 +731,82 @@ internal fun HomeScreen(
                                         enabled = lockscreenSupported
                                     )
                                 }
+                                // 两套页面的风格切换放在「在锁屏显示」下面:原版歌词 / 多行歌词。
+                                val styleTabs = listOf(
+                                    stringResource(R.string.option_lyric_style_original),
+                                    stringResource(R.string.option_lyric_style_multi_line)
+                                )
+                                val styleIndex = if (hmcMultiLineChecked) 1 else 0
+                                val styleGlassStyle = rememberAppGlassComponentStyle()
+                                val styleBackdrop = LocalAppLayerBackdrop.current
+                                val selectStyle: (Int) -> Unit = { index ->
+                                    val wantMultiLine = index == 1
+                                    if (hmcMultiLineChecked != wantMultiLine &&
+                                        updateLockscreenFeature(
+                                            context,
+                                            LockscreenFeature.MULTI_LINE,
+                                            wantMultiLine
+                                        )
+                                    ) {
+                                        hmcMultiLineChecked = wantMultiLine
+                                        customizationDocument =
+                                            CustomizationRepository.loadDocument(context)
+                                    }
+                                }
+                                if (styleGlassStyle != null && styleBackdrop != null) {
+                                    GlassSegmentedTabRow(
+                                        tabs = styleTabs,
+                                        selectedIndex = styleIndex,
+                                        onSelect = selectStyle,
+                                        backdrop = styleBackdrop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                top = 8.dp,
+                                                start = 12.dp,
+                                                end = 12.dp,
+                                                bottom = 4.dp
+                                            )
+                                            .searchRowAnchor(SearchRowKeys.APPEARANCE_LYRIC_STYLE),
+                                        material = styleGlassStyle.material,
+                                        stroke = styleGlassStyle.stroke,
+                                        trackColor = Color.Transparent,
+                                        indicatorColor = MiuixTheme.colorScheme.surfaceContainer
+                                            .copy(alpha = 0.55f),
+                                        selectedContentColor = appControlContentColor(
+                                            MiuixTheme.colorScheme.onBackground
+                                        ),
+                                        contentColor = appControlContentColor(
+                                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        )
+                                    )
+                                } else {
+                                    TabRow(
+                                        tabs = styleTabs,
+                                        selectedTabIndex = styleIndex,
+                                        onTabSelected = selectStyle,
+                                        colors = TabRowDefaults.tabRowColors(
+                                            backgroundColor = Color.Transparent,
+                                            contentColor = appControlContentColor(
+                                                MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                            ),
+                                            selectedBackgroundColor = appGlassSurface(
+                                                LocalAppControlColor.current
+                                                    ?: MiuixTheme.colorScheme.surfaceContainer,
+                                                APP_GLASS_NAV_ALPHA
+                                            ),
+                                            selectedContentColor = appControlContentColor(
+                                                MiuixTheme.colorScheme.onBackground
+                                            )
+                                        ),
+                                        modifier = Modifier.padding(
+                                            top = 8.dp,
+                                            start = 12.dp,
+                                            end = 12.dp,
+                                            bottom = 4.dp
+                                        ).searchRowAnchor(SearchRowKeys.APPEARANCE_LYRIC_STYLE)
+                                    )
+                                }
                             }
                         },
                         footer = {
@@ -750,6 +860,19 @@ internal fun HomeScreen(
                                             enabled = lockscreenEditorGestureSupported
                                         )
                                         SwitchPreference(
+                                            hideFingerprint,
+                                            { enabled ->
+                                                if (updateHideFingerprint(context, enabled)) {
+                                                    hideFingerprint = enabled
+                                                }
+                                            },
+                                            stringResource(R.string.setting_hide_fingerprint),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_HIDE_FINGERPRINT
+                                            ),
+                                            summary = stringResource(R.string.summary_hide_fingerprint)
+                                        )
+                                        SwitchPreference(
                                             raiseToAod,
                                             { enabled ->
                                                 if (updateRaiseToAod(context, enabled)) {
@@ -766,6 +889,84 @@ internal fun HomeScreen(
                                                 stringResource(R.string.summary_unavailable_systemui_version)
                                             },
                                             enabled = raiseToAodSupported
+                                        )
+                                    }
+                                    SmallTitle(text = stringResource(R.string.section_hmc_features))
+                                    SettingsCard {
+                                        SwitchPreference(
+                                            hmcClockCollapseChecked,
+                                            { enabled ->
+                                                if (updateLockscreenFeature(
+                                                        context,
+                                                        LockscreenFeature.CLOCK_COLLAPSE,
+                                                        enabled
+                                                    )
+                                                ) {
+                                                    hmcClockCollapseChecked = enabled
+                                                }
+                                            },
+                                            stringResource(R.string.setting_clock_collapse),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_CLOCK_COLLAPSE
+                                            ),
+                                            summary = stringResource(R.string.summary_clock_collapse),
+                                            enabled = hmcMultiLineChecked
+                                        )
+                                        SwitchPreference(
+                                            hmcMusicIslandChecked,
+                                            { enabled ->
+                                                if (updateLockscreenFeature(
+                                                        context,
+                                                        LockscreenFeature.MUSIC_ISLAND,
+                                                        enabled
+                                                    )
+                                                ) {
+                                                    hmcMusicIslandChecked = enabled
+                                                }
+                                            },
+                                            stringResource(R.string.setting_music_island),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_MUSIC_ISLAND
+                                            ),
+                                            summary = stringResource(R.string.summary_music_island)
+                                        )
+                                        SwitchPreference(
+                                            hmcIslandGesturesChecked,
+                                            { enabled ->
+                                                if (updateLockscreenFeature(
+                                                        context,
+                                                        LockscreenFeature.ISLAND_GESTURES,
+                                                        enabled
+                                                    )
+                                                ) {
+                                                    hmcIslandGesturesChecked = enabled
+                                                }
+                                            },
+                                            stringResource(R.string.setting_island_gestures),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_ISLAND_GESTURES
+                                            ),
+                                            summary = stringResource(R.string.summary_island_gestures),
+                                            enabled = hmcMusicIslandChecked
+                                        )
+                                        SwitchPreference(
+                                            hmcMediaCardTapChecked,
+                                            { enabled ->
+                                                if (updateLockscreenFeature(
+                                                        context,
+                                                        LockscreenFeature.MEDIA_CARD_TAP,
+                                                        enabled
+                                                    )
+                                                ) {
+                                                    hmcMediaCardTapChecked = enabled
+                                                }
+                                            },
+                                            stringResource(R.string.setting_media_card_title_tap),
+                                            modifier = Modifier.searchRowAnchor(
+                                                SearchRowKeys.APPEARANCE_MEDIA_CARD_TAP
+                                            ),
+                                            summary = stringResource(R.string.summary_media_card_title_tap),
+                                            enabled = hmcMusicIslandChecked
                                         )
                                     }
                                 }
@@ -1299,9 +1500,9 @@ internal fun HomeScreen(
             }
         }
     }
-    if (showGlobalSearch) {
-        GlobalSearchOverlay(
-            onDismiss = { showGlobalSearch = false },
+    GlobalSearchOverlay(
+        expanded = showGlobalSearch,
+        onDismiss = { showGlobalSearch = false },
             experimentalEligible = experimentalEligible,
             onSelect = { entry ->
                 showGlobalSearch = false
@@ -1314,12 +1515,29 @@ internal fun HomeScreen(
                         if (entry.tab == SettingsTab.SETTINGS) {
                             // 外观通用项保持当前曲面(在其他设置时回落到息屏);锁屏专属项固定 1;
                             // 其他设置固定 2。这样在锁屏外观里搜索不会莫名跳回息屏。
-                            settingsSectionIndex = when {
+                            val targetSection = when {
                                 entry.appearanceSection != null -> entry.appearanceSection
                                 GlobalSearchAnchor.isAppearanceAnchor(entry.anchor) ->
                                     if (settingsSectionIndex == 2) 0 else settingsSectionIndex
                                 else -> 2
                             }
+                            // 锁屏有原版歌词/多行歌词两页:命中只属于其中一页的条目时先切到
+                            // 对应页面,否则目标分组/行不会渲染。息屏只有单页,不受影响。
+                            entry.lockscreenMultiLine?.let { wantMultiLine ->
+                                if (targetSection == 1 &&
+                                    hmcMultiLineChecked != wantMultiLine &&
+                                    updateLockscreenFeature(
+                                        context,
+                                        LockscreenFeature.MULTI_LINE,
+                                        wantMultiLine
+                                    )
+                                ) {
+                                    hmcMultiLineChecked = wantMultiLine
+                                    customizationDocument =
+                                        CustomizationRepository.loadDocument(context)
+                                }
+                            }
+                            settingsSectionIndex = targetSection
                         }
                         entry.anchor?.let {
                             pendingSearchScroll = PendingSearchScroll(
@@ -1333,12 +1551,12 @@ internal fun HomeScreen(
                 }
             }
         )
-        }
     }
 
     if (showLanguageDialog) {
         val currentLanguage = currentUiLanguage(context)
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = englishInterfaceLanguageLabel(context),
             summary = stringResource(R.string.dialog_language_summary),
             show = true,
@@ -1364,7 +1582,8 @@ internal fun HomeScreen(
     }
 
     if (showResetDefaultsDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.dialog_reset_defaults_title),
             summary = stringResource(R.string.dialog_reset_defaults_summary),
             show = true,
@@ -1397,7 +1616,8 @@ internal fun HomeScreen(
     }
 
     if (showRestartDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.dialog_restart_systemui_title),
             summary =
                 stringResource(R.string.dialog_restart_systemui_summary),
@@ -1491,7 +1711,8 @@ internal fun HomeScreen(
     }
 
     if (showPauseLingerDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_after_spotify_pauses),
             summary = stringResource(R.string.dialog_pause_summary),
             show = true,
@@ -1513,7 +1734,8 @@ internal fun HomeScreen(
     }
 
     if (showLogRetentionDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_log_retention),
             show = true,
             onDismissRequest = { showLogRetentionDialog = false }
@@ -1534,7 +1756,8 @@ internal fun HomeScreen(
     }
 
     if (showLogLevelDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_log_level),
             summary = stringResource(R.string.dialog_log_level_summary),
             show = true,
@@ -1556,7 +1779,8 @@ internal fun HomeScreen(
     }
 
     if (showClearLogsDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.dialog_clear_logs_title),
             summary = stringResource(R.string.dialog_clear_logs_summary),
             show = true,
@@ -1609,8 +1833,8 @@ private fun ConfigPresetEntryCard(onClick: () -> Unit) {
             modifier = Modifier.searchRowAnchor(SearchRowKeys.STATUS_CONFIG_PRESET),
             summary = stringResource(R.string.config_preset_entry_summary),
             startAction = {
-                Icon(
-                    imageVector = MiuixIcons.Tune,
+                AppIcon(
+                    symbol = AppSymbols.Tune,
                     contentDescription = null,
                     tint = MiuixTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)

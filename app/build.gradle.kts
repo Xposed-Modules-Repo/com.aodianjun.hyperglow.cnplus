@@ -1,3 +1,4 @@
+import java.io.File
 import java.net.URI
 
 plugins {
@@ -64,6 +65,9 @@ val copyFaqAsset = tasks.register<Copy>("copyFaqAsset") {
 android {
     namespace = "com.eza.hyperglow"
     compileSdk = 37
+    // Compose 1.13 要求 API 37.1,Miuix 0.9.5 的 AAR 以 API 37.2 为目标;
+    // 只抬编译面,targetSdk 仍保持 37,不改变运行时行为。
+    compileSdkMinor = 2
 
     defaultConfig {
         // LSPosed 模块仓库按 applicationId(应用包名)索引。
@@ -72,8 +76,8 @@ android {
         applicationId = "com.aodianjun.hyperglow.cnplus"
         minSdk = 33
         targetSdk = 37
-        versionCode = 301
-        versionName = "0.4.1"
+        versionCode = 302
+        versionName = "0.4.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",
@@ -139,7 +143,7 @@ android {
     }
 
     compileOptions {
-        // miuix 0.9.4 的产物编译在 JVM target 21:NavDisplay 的 entry/rememberNavBackStack 等
+        // miuix 0.9.5 的产物编译在 JVM target 21:NavDisplay 的 entry/rememberNavBackStack 等
         // inline API 会把库字节码内联进调用方,目标不一致时 Kotlin 报
         // "Cannot inline bytecode built with JVM target 21 into bytecode that is being built
         // with JVM target 17"。应用因此与 miuix 对齐到 21(CI 用 JDK 21,D8/R8 支持 class file 65)。
@@ -161,7 +165,7 @@ kotlin {
 
     sourceSets {
         getByName("main") {
-            assets.srcDir(faqAssetOutputDir.get().asFile)
+            assets.directories.add(faqAssetOutputDir.get().asFile.absolutePath)
         }
     }
 }
@@ -182,34 +186,44 @@ dependencies {
     implementation(project(":plugins:api"))
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.4")
-    val composeBom = platform("androidx.compose:compose-bom:2026.04.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
+    // 可变符号图标:AppIcons 从这里取图标并转成静态 ImageVector。
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc06")
     // 背景生效时顶栏的渐变模糊(backdrop 渐进式纹理模糊,RuntimeShader 路径需 API 33+,与 minSdk 一致)。
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc06")
+    // 玻璃渲染原语:EdgeStroke / GlassShape / GlassStyle(0.9.5 起从 blur.highlight 迁移过来)。
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc06")
+    // 官方玻璃组件:GlassNavigationBar / GlassSegmentedTabRow 等,材质由本项目的调参映射后传入。
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc06")
+    // 连续圆角(超椭圆):玻璃胶囊/分段的轮廓与裁剪共用同一 Path,避免圆弧折角。
+    implementation("top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-rc06")
     // miuix-nav:连续栈深度导航运行时,承载 App 内界面返回栈;系统预测性返回手势按 1:1
     // 跟手驱动转场(NavDisplay 内置 PredictiveBackHandler,经 androidx.navigationevent 接入)。
-    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.10.0")
+    // HyperMusicCover 的歌词解析器（Apache-2.0）：TTML/LRC/YRC/QRC/KRC/Lyricify 统一进 AutoParser。
+    // 纯 Kotlin/JVM，无 Android 依赖，不进入 SystemUI 的 hook 路径。
+    implementation("com.mocharealm.accompanist:lyrics-core:0.4.7")
     // DexKit — dynamic symbol resolution for Xiaomi symbols that get renamed across ROM
     // versions. Brought in by the 2885511 sync; used only under the optional DexKit arm of
     // SymbolResolver (bundled reflection stays the fast path).
-    implementation("org.luckypray:dexkit:2.3.0")
+    implementation("org.luckypray:dexkit:2.3.1")
     // lyricon subscriber SDK — consumes lyrics from lyricon's central service
     // (Xposed-injected into com.android.systemui). Transitively pulls in
     // io.github.proify.lyricon.lyric:model (the Song/RichLyricLine model).
-    implementation("io.github.proify.lyricon:subscriber:0.1.70")
+    implementation("io.github.proify.lyricon:subscriber:0.1.85")
     // SuperLyricApi — Binder-based receiver for lyrics published by the SuperLyric
     // Xposed module (com.hchen.superlyricapi: SuperLyricHelper / ISuperLyricReceiver).
     // 3.7 起支持全量歌词包（allLyrics/currentLyricIndex/duration/position/lyricId）与
     // 行级 translation/secondary；旧版模块（≤3.4）的逐行包在新 jar 下仍按旧语义解析。
-    implementation("com.github.HChenX:SuperLyricApi:3.7")
+    implementation("com.github.HChenX:SuperLyricApi:4.0")
     // LyricInfo needs no dependency: it injects lyrics into MediaSession metadata
     // (MediaMetadata.extras.lyricInfo, elrc format), consumed via MediaSessionManager.
     compileOnly("io.github.libxposed:api:102.0.0")
@@ -218,3 +232,35 @@ dependencies {
     // Robolectric: 用于依赖 Android 框架(Binder/PackageManager)的桥接层单测。
     testImplementation("org.robolectric:robolectric:4.16.1")
 }
+
+/**
+ * 本机构建产物加 p0/p1... 序号:assemble 完成后把默认 app-<variant>.apk 另存到
+ * outputs/apk/labeled/,编号只增不减,历史 APK 不会被 AGP 清输出目录时删掉。
+ * CI 仍从默认目录按 *.apk 查找,不受影响。
+ */
+fun registerApkSuffixTask(variant: String) {
+    val outputDir = layout.buildDirectory.dir("outputs/apk/$variant")
+    val labeledDir = layout.buildDirectory.dir("outputs/apk/labeled")
+    val suffixTask = tasks.register("suffix${variant.replaceFirstChar { it.uppercase() }}Apk") {
+        doLast {
+            val folder = outputDir.get().asFile
+            if (!folder.isDirectory) return@doLast
+            val source = folder.listFiles { file ->
+                file.isFile && file.extension == "apk" && !file.name.contains("-p")
+            }?.maxByOrNull { it.lastModified() } ?: return@doLast
+            val labeled = labeledDir.get().asFile.apply { mkdirs() }
+            val pattern = Regex("""^app-$variant-p(\d+)\.apk$""")
+            val next = labeled.listFiles().orEmpty()
+                .mapNotNull { pattern.matchEntire(it.name)?.groupValues?.get(1)?.toIntOrNull() }
+                .maxOrNull()?.plus(1) ?: 0
+            val target = File(labeled, "app-$variant-p$next.apk")
+            source.copyTo(target, overwrite = false)
+            println("APK -> ${target.absolutePath}")
+        }
+    }
+    tasks.matching { it.name == "assemble${variant.replaceFirstChar { it.uppercase() }}" }
+        .configureEach { finalizedBy(suffixTask) }
+}
+
+registerApkSuffixTask("debug")
+registerApkSuffixTask("release")

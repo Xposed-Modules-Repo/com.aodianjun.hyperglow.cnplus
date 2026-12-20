@@ -55,13 +55,11 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.Locale
 
 /**
@@ -347,7 +345,8 @@ internal fun PluginManagementScreen(
     when (val uiState = updateUiState) {
         PluginUpdateUiState.Idle -> Unit
         PluginUpdateUiState.Checking -> {
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = stringResource(R.string.plugin_update_checking_title),
                 summary = stringResource(R.string.plugin_update_checking_summary),
                 show = true,
@@ -355,7 +354,8 @@ internal fun PluginManagementScreen(
             ) {}
         }
         is PluginUpdateUiState.Installing -> {
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = stringResource(R.string.plugin_update_installing_title),
                 summary = stringResource(
                     R.string.plugin_update_installing_summary,
@@ -368,7 +368,8 @@ internal fun PluginManagementScreen(
         is PluginUpdateUiState.Done -> {
             when (val outcome = uiState.outcome) {
                 is PluginUpdateCenter.CheckOutcome.Failure -> {
-                    WindowDialog(
+                    AppDialog(
+                        motion = appDialogMotion,
                         title = stringResource(R.string.plugin_update_failed_title),
                         summary = stringResource(
                             R.string.plugin_update_failed_summary,
@@ -379,7 +380,8 @@ internal fun PluginManagementScreen(
                     ) {}
                 }
                 is PluginUpdateCenter.CheckOutcome.Success -> {
-                    WindowDialog(
+                    AppDialog(
+                        motion = appDialogMotion,
                         title = stringResource(R.string.plugin_update_result_title),
                         summary = stringResource(R.string.plugin_update_result_summary),
                         show = true,
@@ -492,7 +494,8 @@ internal fun PluginManagementScreen(
         if (plugin == null) {
             uninstallPluginId = null
         } else {
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = stringResource(R.string.plugin_uninstall_confirm_title),
                 summary = stringResource(
                     R.string.plugin_uninstall_confirm_summary,
@@ -777,7 +780,8 @@ internal fun PluginSettingEditDialog(
     when (setting.type) {
         PluginSettingType.SELECT -> {
             val selected = PluginSettingsStore.getString(context, pluginId, setting)
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = title,
                 summary = setting.localizedDialogSummary(languageTag),
                 show = true,
@@ -810,7 +814,8 @@ internal fun PluginSettingEditDialog(
             var selected by remember(setting.key) {
                 mutableStateOf(PluginSettingsStore.getStringSet(context, pluginId, setting))
             }
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = title,
                 summary = setting.localizedDialogSummary(languageTag),
                 show = true,
@@ -853,14 +858,15 @@ internal fun PluginSettingEditDialog(
             var text by remember(setting.key) { mutableStateOf(storedText) }
             val numericInput = isNumber ||
                 setting.inputType == PluginSettingInputType.NUMBER
-            WindowDialog(
+            AppDialog(
+                motion = appDialogMotion,
                 title = title,
                 summary = setting.localizedDialogSummary(languageTag),
                 show = true,
                 onDismissRequest = onDismiss
             ) {
                 Column {
-                    TextField(
+                    AppTextField(
                         value = text,
                         onValueChange = { text = it },
                         modifier = Modifier

@@ -1,5 +1,11 @@
 package com.eza.hyperglow.ui
 
+import android.content.ContentResolver
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -38,16 +43,58 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
 
 /** 自定义保活时长输入的分钟上限（与 [MAX_KEEP_AWAKE_DURATION_MS] 对齐）。 */
 private const val CUSTOM_DURATION_MAX_MINUTES = 1440
+
+/**
+ * 小米「全屏息屏」开关（Settings.Secure）。开启后系统走全屏息屏路径，完全跳过标准 AOD 的
+ * `setDozeScreenBrightness`，本应用的亮度增强/自定义覆写不会被调用（上游 0.4.6 同口径）。
+ */
+private const val FULL_SCREEN_AOD_SETTING = "full_screen_aod_on"
+
+internal fun readFullScreenAodActive(resolver: ContentResolver): Boolean = runCatching {
+    Settings.Secure.getInt(resolver, FULL_SCREEN_AOD_SETTING, 0) == 1
+}.getOrDefault(false)
+
+/** 亮度控件是否因全屏息屏接管而失效：此时必须禁用控件并说明原因，避免"改了没反应"。 */
+internal fun isAodBrightnessBlockedByFullAod(
+    aodSupported: Boolean,
+    fullScreenAodActive: Boolean
+): Boolean = aodSupported && fullScreenAodActive
+
+@Composable
+private fun rememberFullScreenAodActive(context: Context): Boolean {
+    var active by remember(context) { mutableStateOf(readFullScreenAodActive(context.contentResolver)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                active = readFullScreenAodActive(resolver)
+            }
+        }
+        val registered = runCatching {
+            resolver.registerContentObserver(
+                Settings.Secure.getUriFor(FULL_SCREEN_AOD_SETTING),
+                false,
+                observer
+            )
+            true
+        }.getOrDefault(false)
+        active = readFullScreenAodActive(resolver)
+        onDispose {
+            if (registered) {
+                runCatching { resolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+    return active
+}
 
 @Composable
 internal fun AodBehaviorScreen(onBack: () -> Unit) {
@@ -70,6 +117,10 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     )
     val aodSupported = effectiveReport.has(XiaomiCapability.AOD_SURFACE)
     val positionFollowingSupported = effectiveReport.has(XiaomiCapability.AOD_POSITION_UPDATES)
+    // 全屏息屏接管亮度时，标准 AOD 的 setDozeScreenBrightness 不会被调用：亮度控件禁用并说明原因。
+    val fullScreenAodActive = rememberFullScreenAodActive(context)
+    val aodBrightnessBlockedByFullAod =
+        isAodBrightnessBlockedByFullAod(aodSupported, fullScreenAodActive)
 
     var keepAwake by remember { mutableStateOf(initialConfig.keepAwake) }
     var keepAwakeUnsynced by remember { mutableStateOf(initialConfig.keepAwakeUnsynced) }
@@ -267,10 +318,16 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
                             }
                         },
                         stringResource(R.string.setting_aod_brightness_boost),
-                        summary = stringResource(R.string.summary_aod_brightness_boost),
-                        enabled = aodSupported
+                        summary = stringResource(
+                            if (aodBrightnessBlockedByFullAod) {
+                                R.string.summary_aod_brightness_blocked_full_aod
+                            } else {
+                                R.string.summary_aod_brightness_boost
+                            }
+                        ),
+                        enabled = aodSupported && !aodBrightnessBlockedByFullAod
                     )
-                    if (aodBrightnessBoost) {
+                    if (aodBrightnessBoost && !aodBrightnessBlockedByFullAod) {
                         SwitchPreference(
                             aodBrightnessOverride,
                             { enabled ->
@@ -531,7 +588,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showKeepAwakeDurationDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_keep_aod_active_for),
             summary = stringResource(R.string.dialog_keep_aod_duration_summary),
             show = true,
@@ -568,19 +626,21 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showKeepAwakeCustomDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.dialog_custom_duration_title),
             summary = stringResource(R.string.dialog_custom_duration_summary),
             show = true,
             onDismissRequest = { showKeepAwakeCustomDialog = false }
         ) {
             Column(Modifier.dialogScrollable()) {
-                TextField(
+                AppTextField(
                     value = customDurationMinutes,
                     onValueChange = {
-                        customDurationMinutes = it.filter { ch -> ch.isDigit() }.take(4)
+                        customDurationMinutes = it
                         customDurationInvalid = false
                     },
+                    transform = { it.filter { ch -> ch.isDigit() }.take(4) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = stringResource(R.string.dialog_custom_duration_hint),
@@ -594,7 +654,7 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Done
                     ),
-                    keyboardActions = KeyboardActions(onDone = { applyCustomDuration() })
+                    onDone = { applyCustomDuration() }
                 )
                 if (customDurationInvalid) {
                     Text(
@@ -616,7 +676,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showBurnInPatternDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_aod_clock_image),
             show = true,
             onDismissRequest = { showBurnInPatternDialog = false }
@@ -657,7 +718,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showBurnInIntervalDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_movement_interval),
             show = true,
             onDismissRequest = { showBurnInIntervalDialog = false }
@@ -679,7 +741,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showRefreshRateCapDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_aod_refresh_rate_cap),
             show = true,
             onDismissRequest = { showRefreshRateCapDialog = false }
@@ -700,7 +763,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showRotationModeDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_aod_rotation_mode),
             show = true,
             onDismissRequest = { showRotationModeDialog = false }
@@ -721,7 +785,8 @@ internal fun AodBehaviorScreen(onBack: () -> Unit) {
     }
 
     if (showRotationSettleDialog) {
-        WindowDialog(
+        AppDialog(
+            motion = appDialogMotion,
             title = stringResource(R.string.setting_aod_rotation_settle),
             show = true,
             onDismissRequest = { showRotationSettleDialog = false }
