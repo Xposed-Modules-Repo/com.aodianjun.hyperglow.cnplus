@@ -66,6 +66,9 @@ data class CustomizationDocument(
 data class SurfaceProfile(
     val enabled: Boolean = true,
     val anchor: String = "below_stock_clock",
+    /** 息屏画布几何是否跟随锁屏歌词(宽度/高度/纵向位置)。仅 AOD profile 使用。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val aodAlignLockscreenLayout: Boolean = false,
     /** 时钟跟随模式:true=实时跟随实际时钟位置定位歌词;false=锚定防抖(默认,避免时钟振荡导致歌词跳动)。仅作旧版迁移载体,运行时以 aod_render prefs 的 aod_clock_follow 为准。 */
     val aodClockFollow: Boolean = false,
     val widthFraction: Float = 0.88f,
@@ -287,14 +290,68 @@ data class SurfaceProfile(
     val multiLineInactiveTextSizePercent: Int = MULTI_LINE_INACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
     /** 多行歌词文字投影开关(默认开,保持历史柔光投影观感)。 */
     val multiLineTextShadow: Boolean = MULTI_LINE_TEXT_SHADOW_DEFAULT,
+    /**
+     * 字体投影:null = 沿用旧口径(多行栈跟随 [multiLineTextShadow],原版/AOD 默认关);
+     * true/false = 显式开启/关闭。统一控制本面歌词文字投影。
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadow: Boolean? = null,
+    /** 字体投影不透明度(0..100%,默认 59)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOpacityPercent: Int = LYRIC_TEXT_SHADOW_OPACITY_DEFAULT,
+    /** 字体投影模糊半径比例(0..200%,默认 100;0 = 无模糊硬投影)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowBlurPercent: Int = LYRIC_TEXT_SHADOW_BLUR_DEFAULT,
+    /** 字体投影水平偏移比例(-100..100%,默认 0;100% = 3.2% 字号)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOffsetXPercent: Int = LYRIC_TEXT_SHADOW_OFFSET_X_DEFAULT,
+    /** 字体投影垂直偏移比例(-100..300%,默认 100;100% = 向下 3.2% 字号)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOffsetYPercent: Int = LYRIC_TEXT_SHADOW_OFFSET_Y_DEFAULT,
+    /** 在唱已唱部分不透明度(0..100%,默认 100)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricActiveSungOpacityPercent: Int = LYRIC_ACTIVE_SUNG_OPACITY_DEFAULT,
+    /** 在唱歌词未唱部分不透明度(0..100%,默认 75)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricActiveUnsungOpacityPercent: Int = LYRIC_ACTIVE_UNSUNG_OPACITY_DEFAULT,
+    /** 未唱歌词行不透明度(多行栈/下一行,0..100%,默认 70)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricUnsungOpacityPercent: Int = LYRIC_UNSUNG_OPACITY_DEFAULT,
+    /** 已唱歌词行不透明度(多行已唱历史行,0..100%,默认 80)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricSungOpacityPercent: Int = LYRIC_SUNG_OPACITY_DEFAULT,
+    /** 玻璃字体:半透明高光渐变填充 + 亮边 + 柔光投影。默认关。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricGlassFont: Boolean = false,
     /** 时钟在歌词/岛可见时收缩让位;null = 跟随 [multiLineLyrics]。 */
     val clockCollapse: Boolean? = null,
     /** 锁屏胶囊总开关(媒体 + 通知);null = 跟随 [multiLineLyrics]。 */
     val musicIsland: Boolean? = null,
+    /** 息屏↔锁屏歌词过渡动画:保留在唱歌词平滑移动,其余内容渐隐/渐显。默认开。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val surfaceTransitionAnimation: Boolean = true,
+    /** HMC 堆叠胶囊:小胶囊叠在主胶囊后方(HMC style=stack),关=横向排列。默认关。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val stackedCapsule: Boolean = false,
     /** 岛的上拉/下拉/点按手势;null = 跟随 [multiLineLyrics]。 */
     val islandGestures: Boolean? = null,
     /** 媒体卡标题点击播放/暂停;null = 跟随 [multiLineLyrics]。 */
     val mediaCardTitleTap: Boolean? = null,
+    /** 媒体胶囊边缘光效进度条(HyperLyric 风格):在胶囊边缘绘制播放进度光环。默认关。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val islandProgressGlow: Boolean = false,
+    /** 边缘光效从当前封面提取进度/轨道颜色;关闭时使用默认蓝色。默认关。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val islandGlowCoverColor: Boolean = false,
+    /** 边缘光效进度条使用封面提取的双色横向渐变。默认关。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val islandProgressGradient: Boolean = false,
+    /** 边缘光效进度条自定义颜色(#RRGGBB/#AARRGGBB);空 = 跟随封面色或默认蓝色。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val islandProgressColor: String = "",
+    /** 进度轨道样式(0..6):顶部/右侧/底部/左侧顺时针及左侧/顶部/底部双向。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val islandProgressStyle: Int = ISLAND_PROGRESS_STYLE_TOP_CLOCKWISE,
     /**
      * 自定义单词效果(声明式动画 DSL,见 [WordEffectSpec])。非 null 时覆盖 [animation]
      * 的三档内置分支,由共享解释器逐词求值;null = 使用内置档,行为逐值不变。
@@ -439,7 +496,12 @@ data class CompiledCustomization(
      * 由 `AodRenderPreferences.lockscreenCardPlacement` 下发；[lockscreenReserveBelowMediaCard]
      * 仅作为旧版本布尔值的兼容镜像保留。
      */
-    val lockscreenCardPlacement: String = "clock"
+    val lockscreenCardPlacement: String = "clock",
+    /**
+     * 材质跟随 HyperLight:App 端运行时开关,随配置下发到 SystemUI。开启后锁屏单行歌词卡与
+     * 胶囊/岛改由 HyperLight 柔光玻璃的统一参数经系统 Bionics 渲染;默认关闭,关闭时使用本地材质。
+     */
+    val hyperLightGlassSync: Boolean = false
 )
 
 @Serializable
@@ -447,6 +509,9 @@ data class CompiledSurfaceProfile(
     val surface: String,
     val enabled: Boolean,
     val anchor: String,
+    /** 息屏几何跟随锁屏开关,由 [SurfaceProfile.aodAlignLockscreenLayout] 编译。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val aodAlignLockscreenLayout: Boolean = false,
     /** 时钟跟随模式:true=实时跟随实际时钟;false=锚定防抖。由 SurfaceProfile.aodClockFollow 编译而来,RuntimeCustomization.loadCompiled 会以 aod_render prefs 的 aod_clock_follow 覆盖。 */
     val aodClockFollow: Boolean = false,
     val widthFraction: Float,
@@ -492,14 +557,54 @@ data class CompiledSurfaceProfile(
     val multiLineInactiveTextSizePercent: Int = MULTI_LINE_INACTIVE_TEXT_SIZE_PERCENT_DEFAULT,
     /** 文字投影开关,由 [SurfaceProfile.multiLineTextShadow] 编译而来。 */
     val multiLineTextShadow: Boolean = MULTI_LINE_TEXT_SHADOW_DEFAULT,
+    /** 字体投影显式开关;null = 旧口径(多行跟随 multiLineTextShadow,画布默认关)。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadow: Boolean? = null,
+    /** 字体投影参数,由 [SurfaceProfile.lyricTextShadow*] 归一化编译而来。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOpacityPercent: Int = LYRIC_TEXT_SHADOW_OPACITY_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowBlurPercent: Int = LYRIC_TEXT_SHADOW_BLUR_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOffsetXPercent: Int = LYRIC_TEXT_SHADOW_OFFSET_X_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricTextShadowOffsetYPercent: Int = LYRIC_TEXT_SHADOW_OFFSET_Y_DEFAULT,
+    /** 歌词分状态不透明度,由 [SurfaceProfile.lyric*OpacityPercent] 归一化编译而来。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricActiveSungOpacityPercent: Int = LYRIC_ACTIVE_SUNG_OPACITY_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricActiveUnsungOpacityPercent: Int = LYRIC_ACTIVE_UNSUNG_OPACITY_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricUnsungOpacityPercent: Int = LYRIC_UNSUNG_OPACITY_DEFAULT,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricSungOpacityPercent: Int = LYRIC_SUNG_OPACITY_DEFAULT,
+    /** 玻璃字体开关,由 [SurfaceProfile.lyricGlassFont] 编译而来。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val lyricGlassFont: Boolean = false,
     /** 时钟收缩开关;仅在多行歌词启用时编译为开。 */
     val clockCollapse: Boolean = false,
     /** 胶囊总开关(媒体 + 通知),由 [SurfaceProfile.musicIsland] 编译。 */
     val musicIsland: Boolean = false,
+    /** 息屏↔锁屏歌词过渡动画,由 [SurfaceProfile.surfaceTransitionAnimation] 编译。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val surfaceTransitionAnimation: Boolean = true,
+    /** HMC 堆叠胶囊样式,由 [SurfaceProfile.stackedCapsule] 编译。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val stackedCapsule: Boolean = false,
     /** 岛手势开关,由 [SurfaceProfile.islandGestures] 编译。 */
     val islandGestures: Boolean = false,
     /** 媒体卡标题点击开关,由 [SurfaceProfile.mediaCardTitleTap] 编译。 */
     val mediaCardTitleTap: Boolean = false,
+    /** 媒体胶囊边缘光效进度条开关。 */
+    val islandProgressGlow: Boolean = false,
+    /** 边缘光效封面色开关。 */
+    val islandGlowCoverColor: Boolean = false,
+    /** 边缘光效封面渐变色开关。 */
+    val islandProgressGradient: Boolean = false,
+    /** 边缘光效进度条自定义颜色(#RRGGBB/#AARRGGBB),空 = 跟随封面色或默认色。 */
+    val islandProgressColor: String = "",
+    /** 进度轨道样式(0..6)。 */
+    val islandProgressStyle: Int = ISLAND_PROGRESS_STYLE_TOP_CLOCKWISE,
     /** 自定义单词效果;由 [SurfaceProfile.wordEffect] 经 [normalizeWordEffectSpec] 编译而来。 */
     val wordEffect: WordEffectSpec? = null,
     val glow: String,
@@ -944,6 +1049,73 @@ internal fun normalizeMultiLineTextSizePercent(value: Int): Int =
 
 /** 多行歌词文字投影默认开(保持历史柔光投影观感)。 */
 const val MULTI_LINE_TEXT_SHADOW_DEFAULT = true
+
+/** 字体投影可调参数(百分比口径,100% 为历史默认效果)。 */
+const val LYRIC_TEXT_SHADOW_OPACITY_MIN = 0
+const val LYRIC_TEXT_SHADOW_OPACITY_MAX = 100
+const val LYRIC_TEXT_SHADOW_OPACITY_DEFAULT = 59
+const val LYRIC_TEXT_SHADOW_BLUR_MIN = 0
+const val LYRIC_TEXT_SHADOW_BLUR_MAX = 200
+const val LYRIC_TEXT_SHADOW_BLUR_DEFAULT = 100
+const val LYRIC_TEXT_SHADOW_OFFSET_X_MIN = -100
+const val LYRIC_TEXT_SHADOW_OFFSET_X_MAX = 100
+const val LYRIC_TEXT_SHADOW_OFFSET_X_DEFAULT = 0
+const val LYRIC_TEXT_SHADOW_OFFSET_Y_MIN = -100
+const val LYRIC_TEXT_SHADOW_OFFSET_Y_MAX = 300
+const val LYRIC_TEXT_SHADOW_OFFSET_Y_DEFAULT = 100
+
+internal fun normalizeLyricTextShadowOpacityPercent(value: Int): Int =
+    value.coerceIn(LYRIC_TEXT_SHADOW_OPACITY_MIN, LYRIC_TEXT_SHADOW_OPACITY_MAX)
+
+internal fun normalizeLyricTextShadowBlurPercent(value: Int): Int =
+    value.coerceIn(LYRIC_TEXT_SHADOW_BLUR_MIN, LYRIC_TEXT_SHADOW_BLUR_MAX)
+
+internal fun normalizeLyricTextShadowOffsetXPercent(value: Int): Int =
+    value.coerceIn(LYRIC_TEXT_SHADOW_OFFSET_X_MIN, LYRIC_TEXT_SHADOW_OFFSET_X_MAX)
+
+internal fun normalizeLyricTextShadowOffsetYPercent(value: Int): Int =
+    value.coerceIn(LYRIC_TEXT_SHADOW_OFFSET_Y_MIN, LYRIC_TEXT_SHADOW_OFFSET_Y_MAX)
+
+/** 歌词分状态不透明度(0..100%)。 */
+const val LYRIC_ACTIVE_SUNG_OPACITY_DEFAULT = 100
+const val LYRIC_ACTIVE_UNSUNG_OPACITY_DEFAULT = 75
+const val LYRIC_UNSUNG_OPACITY_DEFAULT = 70
+const val LYRIC_SUNG_OPACITY_DEFAULT = 80
+const val LYRIC_LINE_OPACITY_MIN = 0
+const val LYRIC_LINE_OPACITY_MAX = 100
+
+internal fun normalizeLyricLineOpacityPercent(value: Int): Int =
+    value.coerceIn(LYRIC_LINE_OPACITY_MIN, LYRIC_LINE_OPACITY_MAX)
+
+const val ISLAND_PROGRESS_STYLE_TOP_CLOCKWISE = 0
+const val ISLAND_PROGRESS_STYLE_RIGHT_CLOCKWISE = 1
+const val ISLAND_PROGRESS_STYLE_BOTTOM_CLOCKWISE = 2
+const val ISLAND_PROGRESS_STYLE_LEFT_CLOCKWISE = 3
+const val ISLAND_PROGRESS_STYLE_LEFT_BIDIRECTIONAL = 4
+const val ISLAND_PROGRESS_STYLE_TOP_BIDIRECTIONAL = 5
+const val ISLAND_PROGRESS_STYLE_BOTTOM_BIDIRECTIONAL = 6
+
+internal fun normalizeIslandProgressStyle(value: Int): Int =
+    value.coerceIn(
+        ISLAND_PROGRESS_STYLE_TOP_CLOCKWISE,
+        ISLAND_PROGRESS_STYLE_BOTTOM_BIDIRECTIONAL
+    )
+
+internal fun normalizeIslandProgressColor(value: String): String {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return ""
+    return trimmed.takeIf {
+        Regex("^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$").matches(it)
+    } ?: ""
+}
+
+/** 本面实际生效的文字投影:显式值优先;未显式设置时多行沿用旧默认,原版/AOD 默认关。 */
+internal val CompiledSurfaceProfile.effectiveLyricTextShadow: Boolean
+    get() = lyricTextShadow ?: (multiLineLyrics && multiLineTextShadow)
+
+/** 设置页编辑态的同口径解析(编辑中的 SurfaceProfile 尚未编译)。 */
+internal fun SurfaceProfile.effectiveLyricTextShadow(multiLineStyle: Boolean): Boolean =
+    lyricTextShadow ?: (multiLineStyle && multiLineTextShadow)
 
 /** 辅助文字字号倍率下限(相对主行百分比)。 */
 const val SECONDARY_TEXT_SIZE_PERCENT_MIN = 50

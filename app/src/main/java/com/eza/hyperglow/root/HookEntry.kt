@@ -2,6 +2,7 @@ package com.eza.hyperglow.root
 
 import android.app.Application
 import com.eza.hyperglow.BuildConfig
+import com.eza.hyperglow.provider.ProviderPackRuntime
 import com.eza.hyperglow.root.aod.AodBrightnessController
 import com.eza.hyperglow.root.aod.AodBrightnessHook
 import com.eza.hyperglow.root.aod.AodDisplayStateHook
@@ -15,6 +16,7 @@ import com.eza.hyperglow.root.aod.AodWakeBroker
 import com.eza.hyperglow.root.antifreeze.AntiFreezeHook
 import com.eza.hyperglow.root.capability.XiaomiCapabilityResolver
 import com.eza.hyperglow.root.capability.missingProbeNames
+import com.eza.hyperglow.root.bridge.LyriconCentralHost
 import com.eza.hyperglow.root.lockscreen.LockscreenSurfaceHook
 import com.eza.hyperglow.root.lockscreen.FingerprintHider
 import com.eza.hyperglow.root.lockscreen.ClockCollapseHook
@@ -27,6 +29,8 @@ import com.eza.hyperglow.root.utils.PlatformVersion
 import com.eza.hyperglow.root.symbols.SymbolSourceLog
 import com.eza.hyperglow.root.spectrum.FullRateCaptureHooks
 import com.eza.hyperglow.root.transition.LinkageTransitionHook
+import com.eza.hyperglow.root.transition.NativeFadeSuppressionHook
+import com.eza.hyperglow.root.transition.SystemServerDisplayHold
 import com.eza.hyperglow.root.transition.SystemUiClockMorphHook
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
@@ -73,6 +77,11 @@ class HookEntry : XposedModule() {
             } catch (error: Exception) {
                 HookLogger.w(TAG, "spectrum loopback hooks unavailable at module load", error)
             }
+            try {
+                SystemServerDisplayHold.install(this, ClassLoader.getSystemClassLoader())
+            } catch (error: Exception) {
+                HookLogger.w(TAG, "display hold hook unavailable at module load", error)
+            }
         }
         HookLogger.bootstrap(TAG, "module_loaded_complete")
     }
@@ -89,9 +98,28 @@ class HookEntry : XposedModule() {
         } catch (error: Exception) {
             HookLogger.w(TAG, "spectrum loopback hooks unavailable in system_server", error)
         }
+        try {
+            SystemServerDisplayHold.install(this, param.classLoader)
+        } catch (error: Exception) {
+            HookLogger.w(TAG, "display hold hook unavailable in system_server", error)
+        }
     }
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
+        if (ProviderPackRuntime.isProviderTarget(param.packageName)) {
+            try {
+                val processName = runCatching { Application.getProcessName() }
+                    .getOrDefault(param.packageName)
+                ProviderPackRuntime.installIfAvailable(
+                    this,
+                    param.defaultClassLoader,
+                    param.packageName,
+                    processName,
+                )
+            } catch (error: Throwable) {
+                HookLogger.e(TAG, "provider pack runtime failed for ${param.packageName}", error)
+            }
+        }
         if (param.packageName == SYSTEM_SERVER_PACKAGE) {
             installAntiFreeze(param)
             return
@@ -149,6 +177,8 @@ class HookEntry : XposedModule() {
         AodLifetimeController.cancelPendingForReload()
         AodBrightnessController.cancelPendingForReload()
         AodOrientationMonitor.stop()
+        ProviderPackRuntime.releaseAll()
+        LyriconCentralHost.cancelPending()
         val retired = HookRegistry.retireGeneration()
         SymbolResolver.clearCaches()
         param.setSavedInstanceState(BuildConfig.VERSION_CODE)
@@ -193,7 +223,7 @@ class HookEntry : XposedModule() {
         } catch (error: Exception) {
             HookLogger.w(TAG, "spectrum loopback hooks unavailable after hot reload", error)
         }
-        SystemUiLifecycleHook.bootstrap(application)
+        SystemUiLifecycleHook.bootstrap(application, hotReload = true)
         HookLogger.bootstrap(
             TAG,
             "hot_reloaded unhooked=$unhooked active=${HookRegistry.activeCount()} " +
@@ -256,6 +286,11 @@ class HookEntry : XposedModule() {
             SystemUiClockMorphHook.install(module, classLoader)
         } catch (error: Exception) {
             HookLogger.w(TAG, "SystemUI clock morph geometry hook unavailable", error)
+        }
+        try {
+            NativeFadeSuppressionHook.install(module, classLoader)
+        } catch (error: Exception) {
+            HookLogger.w(TAG, "Native fade suppression hook unavailable", error)
         }
         try {
             RaiseToAodHook.install(module, classLoader)
@@ -358,6 +393,24 @@ class HookEntry : XposedModule() {
             XiaomiCapabilityResolver.observeAodLoader(loader)
             SystemUiLyricProjectionRuntime.projection.reportCapabilities()
             installAodHooks(module, loader)
+            // HyperOS 4 splits SystemUI/keyguard classes across MIUISystemUIPlugin; install the
+            // linkage seams on every loader that actually owns those classes, not only the
+            // default package loader observed in onPackageLoaded.
+            try {
+                LinkageTransitionHook.install(module, loader)
+            } catch (error: Exception) {
+                HookLogger.w(TAG, "Linkage hook unavailable on dynamic loader", error)
+            }
+            try {
+                SystemUiClockMorphHook.install(module, loader)
+            } catch (error: Exception) {
+                HookLogger.w(TAG, "Clock morph hook unavailable on dynamic loader", error)
+            }
+            try {
+                NativeFadeSuppressionHook.install(module, loader)
+            } catch (error: Exception) {
+                HookLogger.w(TAG, "Native fade suppression hook unavailable on dynamic loader", error)
+            }
             return result
         }
     }

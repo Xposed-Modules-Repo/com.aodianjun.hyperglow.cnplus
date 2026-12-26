@@ -98,10 +98,27 @@ internal object SystemUiCustomizationValidator {
                 multiLineActiveTextSizePercent = rawLockscreen.multiLineActiveTextSizePercent,
                 multiLineInactiveTextSizePercent = rawLockscreen.multiLineInactiveTextSizePercent,
                 multiLineTextShadow = rawLockscreen.multiLineTextShadow,
+                lyricTextShadow = rawLockscreen.lyricTextShadow,
+                lyricTextShadowOpacityPercent = rawLockscreen.lyricTextShadowOpacityPercent,
+                lyricTextShadowBlurPercent = rawLockscreen.lyricTextShadowBlurPercent,
+                lyricTextShadowOffsetXPercent = rawLockscreen.lyricTextShadowOffsetXPercent,
+                lyricTextShadowOffsetYPercent = rawLockscreen.lyricTextShadowOffsetYPercent,
+                lyricActiveSungOpacityPercent = rawLockscreen.lyricActiveSungOpacityPercent,
+                lyricActiveUnsungOpacityPercent = rawLockscreen.lyricActiveUnsungOpacityPercent,
+                lyricUnsungOpacityPercent = rawLockscreen.lyricUnsungOpacityPercent,
+                lyricSungOpacityPercent = rawLockscreen.lyricSungOpacityPercent,
+                lyricGlassFont = rawLockscreen.lyricGlassFont,
                 clockCollapse = rawLockscreen.clockCollapse,
                 musicIsland = rawLockscreen.musicIsland,
+                surfaceTransitionAnimation = rawLockscreen.surfaceTransitionAnimation,
+                stackedCapsule = rawLockscreen.stackedCapsule,
                 islandGestures = rawLockscreen.islandGestures,
                 mediaCardTitleTap = rawLockscreen.mediaCardTitleTap,
+                islandProgressGlow = rawLockscreen.islandProgressGlow,
+                islandGlowCoverColor = rawLockscreen.islandGlowCoverColor,
+                islandProgressGradient = rawLockscreen.islandProgressGradient,
+                islandProgressColor = rawLockscreen.islandProgressColor,
+                islandProgressStyle = rawLockscreen.islandProgressStyle,
                 metadataParts = rawAod.metadataParts,
                 metadataSeparators = rawAod.metadataSeparators,
                 duetMarkers = rawAod.duetMarkers,
@@ -120,12 +137,22 @@ internal object SystemUiCustomizationValidator {
         } else {
             rawLockscreen
         }
+        val alignedAod = if (rawAod.aodAlignLockscreenLayout) {
+            rawAod.copy(
+                anchor = linkedLockscreen.anchor,
+                widthFraction = linkedLockscreen.widthFraction,
+                maxHeightFraction = linkedLockscreen.maxHeightFraction,
+                verticalBias = linkedLockscreen.verticalBias
+            )
+        } else {
+            rawAod
+        }
         val profiles = linkedMapOf(
             SceneCompiler.SURFACE_LOCKSCREEN to validateProfile(
                 SceneCompiler.SURFACE_LOCKSCREEN,
                 linkedLockscreen
             ),
-            SceneCompiler.SURFACE_AOD to validateProfile(SceneCompiler.SURFACE_AOD, rawAod)
+            SceneCompiler.SURFACE_AOD to validateProfile(SceneCompiler.SURFACE_AOD, alignedAod)
         )
         return SceneCompiler.finalizeCompiled(
             configuration.copy(
@@ -175,6 +202,7 @@ internal object SystemUiCustomizationValidator {
         return profile.copy(
             surface = surface,
             anchor = profile.anchor.takeIf { it in ANCHORS } ?: "below_stock_clock",
+            aodAlignLockscreenLayout = profile.aodAlignLockscreenLayout,
             widthFraction = profile.widthFraction.coerceIn(0.4f, 1f),
             maxHeightFraction = profile.maxHeightFraction.coerceIn(
                 0.15f,
@@ -206,6 +234,33 @@ internal object SystemUiCustomizationValidator {
                 .normalizeLyricAutoSizeMinPercent(profile.lyricAutoSizeMinPercent),
             lyricAutoSizeMaxPercent = com.eza.hyperglow.customization
                 .normalizeLyricAutoSizeMaxPercent(profile.lyricAutoSizeMaxPercent),
+            lyricTextShadow = profile.lyricTextShadow,
+            lyricTextShadowOpacityPercent = com.eza.hyperglow.customization
+                .normalizeLyricTextShadowOpacityPercent(profile.lyricTextShadowOpacityPercent),
+            lyricTextShadowBlurPercent = com.eza.hyperglow.customization
+                .normalizeLyricTextShadowBlurPercent(profile.lyricTextShadowBlurPercent),
+            lyricTextShadowOffsetXPercent = com.eza.hyperglow.customization
+                .normalizeLyricTextShadowOffsetXPercent(profile.lyricTextShadowOffsetXPercent),
+            lyricTextShadowOffsetYPercent = com.eza.hyperglow.customization
+                .normalizeLyricTextShadowOffsetYPercent(profile.lyricTextShadowOffsetYPercent),
+            lyricActiveSungOpacityPercent = com.eza.hyperglow.customization
+                .normalizeLyricLineOpacityPercent(profile.lyricActiveSungOpacityPercent),
+            lyricActiveUnsungOpacityPercent = com.eza.hyperglow.customization
+                .normalizeLyricLineOpacityPercent(profile.lyricActiveUnsungOpacityPercent),
+            lyricUnsungOpacityPercent = com.eza.hyperglow.customization
+                .normalizeLyricLineOpacityPercent(profile.lyricUnsungOpacityPercent),
+            lyricSungOpacityPercent = com.eza.hyperglow.customization
+                .normalizeLyricLineOpacityPercent(profile.lyricSungOpacityPercent),
+            lyricGlassFont = profile.lyricGlassFont,
+            islandProgressGlow = profile.islandProgressGlow,
+            islandGlowCoverColor = profile.islandGlowCoverColor,
+            islandProgressGradient = profile.islandProgressGradient,
+            islandProgressColor = com.eza.hyperglow.customization.normalizeIslandProgressColor(
+                profile.islandProgressColor
+            ),
+            islandProgressStyle = com.eza.hyperglow.customization.normalizeIslandProgressStyle(
+                profile.islandProgressStyle
+            ),
             lyricLineLimit = normalizeLyricLineLimit(profile.lyricLineLimit),
             metadataVisible = profile.metadataVisible && widgets.any { it.type == "metadata" },
             metadataAnchor = if (profile.metadataAnchor == "bottom") "bottom" else "top",

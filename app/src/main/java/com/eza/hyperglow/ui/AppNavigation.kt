@@ -46,6 +46,13 @@ internal sealed interface AppRoute : NavKey {
     @Serializable
     data object Help : AppRoute
 
+    /** 本次更新:对比上次安装版本的更新点与快捷跳转。 */
+    @Serializable
+    data class WhatsNew(
+        val previousVersionName: String? = null,
+        val previousVersionCode: Int = -1
+    ) : AppRoute
+
     @Serializable
     data object Changelog : AppRoute
 
@@ -70,6 +77,14 @@ internal sealed interface AppRoute : NavKey {
     /** 歌词计算缓存(插件链结果)管理页。 */
     @Serializable
     data object PluginChainCache : AppRoute
+
+    /** 内置 HMC 在线取词的持久缓存管理页。 */
+    @Serializable
+    data object HmcLyricsCache : AppRoute
+
+    /** 官方 Provider Pack（音乐 App 进程内歌词接入包）管理页。 */
+    @Serializable
+    data object ProviderPacks : AppRoute
 }
 
 /**

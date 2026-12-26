@@ -175,6 +175,32 @@ class PresetHubTest {
     }
 
     @Test
+    fun `remove cloud preset drops only the matching id`() {
+        val manifest = CloudPresetManifest(
+            updatedAt = 10L,
+            presets = listOf(
+                cloudPreset(id = "cloud-1", updatedAt = 10L),
+                cloudPreset(id = "cloud-2", updatedAt = 9L)
+            )
+        )
+
+        val removed = removeCloudPreset(manifest, CLOUD_PRESET_PREFIX + "cloud-1", 500L)
+
+        assertEquals(listOf("cloud-2"), removed.presets.map { it.id })
+        assertEquals(500L, removed.updatedAt)
+    }
+
+    @Test
+    fun `remove missing cloud preset returns the manifest unchanged`() {
+        val manifest = CloudPresetManifest(
+            updatedAt = 10L,
+            presets = listOf(cloudPreset(id = "cloud-1"))
+        )
+
+        assertEquals(manifest, removeCloudPreset(manifest, "missing", 500L))
+    }
+
+    @Test
     fun `anonymous upload url enables upload without a github token`() {
         val config = PresetHubConfig(anonymousUrl = "https://hub.example.workers.dev")
 
@@ -183,6 +209,11 @@ class PresetHubTest {
         assertFalse(PresetHubConfig(anonymousUrl = "http://hub.example").canUpload)
         assertFalse(PresetHubConfig(anonymousUrl = "").canUpload)
         assertTrue(PresetHubConfig(token = "ghp_test").canUpload)
+        // 未显式保存匿名地址时默认走官方主 Hub。
+        assertEquals(
+            "https://presets.aodianjun.cn",
+            PresetHubConfig().anonymousUrl
+        )
     }
 
     @Test
@@ -199,10 +230,16 @@ class PresetHubTest {
         assertTrue(config.hasAnonymousUpload)
         assertTrue(config.canUpload)
         assertFalse(
-            PresetHubConfig(anonymousBackupUrl = "http://backup.example").canUpload
+            PresetHubConfig(
+                anonymousUrl = "",
+                anonymousBackupUrl = "http://backup.example"
+            ).canUpload
         )
         assertTrue(
-            PresetHubConfig(anonymousBackupUrl = "https://backup.example").canUpload
+            PresetHubConfig(
+                anonymousUrl = "",
+                anonymousBackupUrl = "https://backup.example"
+            ).canUpload
         )
     }
 

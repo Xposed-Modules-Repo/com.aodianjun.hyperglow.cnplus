@@ -7,6 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val fastBuild = providers.gradleProperty("fastBuild").orNull == "true"
 val traceLoggingOverride = providers.gradleProperty("traceLogging").orNull?.let { value ->
     require(value == "true" || value == "false") {
         "traceLogging must be true or false"
@@ -76,8 +77,8 @@ android {
         applicationId = "com.aodianjun.hyperglow.cnplus"
         minSdk = 33
         targetSdk = 37
-        versionCode = 302
-        versionName = "0.4.2"
+        versionCode = 303
+        versionName = "0.4.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",
@@ -127,8 +128,10 @@ android {
                 (traceLoggingOverride ?: true).toString()
             )
         }
+        // -PfastBuild=true skips R8 for local iteration; the APK stays release-signed and
+        // non-debuggable, and the normal release build keeps full minification.
         release {
-            isMinifyEnabled = true
+            isMinifyEnabled = !fastBuild
             signingConfigs.findByName("release")?.let { signingConfig = it }
             buildConfigField(
                 "boolean",
@@ -140,6 +143,12 @@ android {
                 "proguard-rules.pro"
             )
         }
+    }
+
+    lint {
+        // Local fast builds skip lintVital: it ran on every source edit and dominated the
+        // incremental loop. Full release builds keep the release lint gate.
+        checkReleaseBuilds = !fastBuild
     }
 
     compileOptions {
@@ -219,6 +228,9 @@ dependencies {
     // (Xposed-injected into com.android.systemui). Transitively pulls in
     // io.github.proify.lyricon.lyric:model (the Song/RichLyricLine model).
     implementation("io.github.proify.lyricon:subscriber:0.1.85")
+    // 内嵌 Lyricon Central（Apache-2.0）：无独立 Lyricon 模块时由 SystemUI 侧承担 Central，
+    // 现有 Lyricon Provider 与外部 Central 均兼容（独立 Central 优先，探测不到才启用内置）。
+    implementation("io.github.proify.lyricon:central:0.1.85")
     // SuperLyricApi — Binder-based receiver for lyrics published by the SuperLyric
     // Xposed module (com.hchen.superlyricapi: SuperLyricHelper / ISuperLyricReceiver).
     // 3.7 起支持全量歌词包（allLyrics/currentLyricIndex/duration/position/lyricId）与
@@ -227,6 +239,10 @@ dependencies {
     // LyricInfo needs no dependency: it injects lyrics into MediaSession metadata
     // (MediaMetadata.extras.lyricInfo, elrc format), consumed via MediaSessionManager.
     compileOnly("io.github.libxposed:api:102.0.0")
+    // LSPosed 服务连接与 Remote Preferences/Files：Provider Pack 由 App 进程写入、目标音乐 App 进程读取。
+    implementation("io.github.libxposed:service:102.0.0")
+    // Ed25519 Provider Pack 验签（HLE 同款 BouncyCastle，避免依赖各 ROM 的 JCE 实现差异）。
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     // Robolectric: 用于依赖 Android 框架(Binder/PackageManager)的桥接层单测。

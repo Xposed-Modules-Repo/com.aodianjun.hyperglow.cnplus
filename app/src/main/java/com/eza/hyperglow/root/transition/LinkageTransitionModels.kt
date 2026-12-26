@@ -109,21 +109,59 @@ internal class LinkageStateMachine {
         private set
     private var lockscreenAttached = false
     private var aodAttached = false
+    private var displayInteractive: Boolean? = null
 
     fun attach(kind: LyricSurfaceKind): LinkageTransitionState {
         if (kind == LyricSurfaceKind.LOCKSCREEN) lockscreenAttached = true else aodAttached = true
-        state = when (state) {
-            LinkageTransitionState.DETACHED -> stableState()
-            LinkageTransitionState.LOCKSCREEN ->
-                if (kind == LyricSurfaceKind.AOD) LinkageTransitionState.AOD else state
-            LinkageTransitionState.AOD_NO_CUSTOM_SURFACE ->
-                if (kind == LyricSurfaceKind.AOD) LinkageTransitionState.AOD else state
-            LinkageTransitionState.LOCKSCREEN_NO_CUSTOM_SURFACE ->
-                if (kind == LyricSurfaceKind.LOCKSCREEN) LinkageTransitionState.LOCKSCREEN else state
-            else -> state
+        if (state != LinkageTransitionState.TO_AOD &&
+            state != LinkageTransitionState.TO_LOCKSCREEN
+        ) {
+            state = when {
+                // HyperOS can hold AODView attached while the interactive lock screen is
+                // already on screen (very common right after a SystemUI restart). The display
+                // state decides which surface owns the scene; otherwise the later AOD attach
+                // left the lockscreen INACTIVE and every lyric snapshot was rejected.
+                displayInteractive == true && lockscreenAttached ->
+                    LinkageTransitionState.LOCKSCREEN
+                state == LinkageTransitionState.DETACHED -> stableState()
+                state == LinkageTransitionState.LOCKSCREEN ->
+                    if (kind == LyricSurfaceKind.AOD) LinkageTransitionState.AOD else state
+                state == LinkageTransitionState.AOD_NO_CUSTOM_SURFACE ->
+                    if (kind == LyricSurfaceKind.AOD) LinkageTransitionState.AOD else state
+                state == LinkageTransitionState.LOCKSCREEN_NO_CUSTOM_SURFACE ->
+                    if (kind == LyricSurfaceKind.LOCKSCREEN) LinkageTransitionState.LOCKSCREEN else state
+                else -> state
+            }
         }
         syncStableAuthority()
         return state
+    }
+
+    /**
+     * Reconcile stable ownership with the panel state when no linkage animation is running.
+     * A screen-on panel has the lockscreen as its scene even if the AOD root is attached; a
+     * dimmed panel has the AOD as its scene even if the direction callback was missed.
+     * Returns true when the published authority changed.
+     */
+    fun onDisplayState(displayState: Int, applyState: Boolean = true): Boolean {
+        val before = authority
+        val interactive = displayState == DISPLAY_STATE_ON
+        val dimmed = displayState == DISPLAY_STATE_DOZE ||
+            displayState == DISPLAY_STATE_DOZE_SUSPEND
+        displayInteractive = interactive
+        if (applyState &&
+            state != LinkageTransitionState.TO_AOD &&
+            state != LinkageTransitionState.TO_LOCKSCREEN
+        ) {
+            when {
+                interactive && lockscreenAttached ->
+                    state = LinkageTransitionState.LOCKSCREEN
+                dimmed && aodAttached && state != LinkageTransitionState.AOD ->
+                    state = LinkageTransitionState.AOD
+            }
+            syncStableAuthority()
+        }
+        return authority != before
     }
 
     fun detach(kind: LyricSurfaceKind): LinkageTransitionState {
@@ -144,6 +182,11 @@ internal class LinkageStateMachine {
         }
         syncStableAuthority()
         return state
+    }
+
+    /** Source root can disappear mid-handoff (AODView detach); keep the transition alive for target. */
+    fun detachSourceDuringTransition(kind: LyricSurfaceKind) {
+        if (kind == LyricSurfaceKind.LOCKSCREEN) lockscreenAttached = false else aodAttached = false
     }
 
     fun linkage(toLockscreen: Boolean): Long {
@@ -171,6 +214,14 @@ internal class LinkageStateMachine {
             LinkageTransitionState.TO_LOCKSCREEN -> LinkageTransitionState.LOCKSCREEN
             else -> return false
         }
+        syncStableAuthority()
+        return true
+    }
+
+    /** Hard-abort an in-flight transition (e.g. keyguard dismissed by fingerprint unlock). */
+    fun abort(expectedToken: Long): Boolean {
+        if (expectedToken != token) return false
+        state = stableState()
         syncStableAuthority()
         return true
     }
@@ -232,9 +283,16 @@ internal class LinkageStateMachine {
     }
 
     private fun stableState(): LinkageTransitionState = when {
+        displayInteractive == true && lockscreenAttached -> LinkageTransitionState.LOCKSCREEN
         aodAttached -> LinkageTransitionState.AOD
         lockscreenAttached -> LinkageTransitionState.LOCKSCREEN
         else -> LinkageTransitionState.DETACHED
+    }
+
+    private companion object {
+        const val DISPLAY_STATE_ON = 2
+        const val DISPLAY_STATE_DOZE = 3
+        const val DISPLAY_STATE_DOZE_SUSPEND = 4
     }
 }
 

@@ -147,6 +147,7 @@ import com.eza.hyperglow.customization.SECONDARY_TEXT_SIZE_PERCENT_MIN
 import com.eza.hyperglow.customization.SceneCompiler
 import com.eza.hyperglow.customization.SurfaceProfile
 import com.eza.hyperglow.customization.composeSongMetadata
+import com.eza.hyperglow.customization.effectiveLyricTextShadow
 import com.eza.hyperglow.customization.metadataGapCount
 import com.eza.hyperglow.customization.metadataSeparatorText
 import com.eza.hyperglow.customization.normalizeArtworkShape
@@ -187,12 +188,21 @@ import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
+ * 分段尾部插入的外观分组:每个分组独立成一个 LazyColumn item,导航栏/全局搜索都可直接滚到它。
+ */
+internal data class AppearanceFooterSection(
+    @param:StringRes val titleRes: Int? = null,
+    val anchor: String,
+    val content: @Composable () -> Unit
+)
+
+/**
  * 歌词外观设置本体(息屏/锁屏共用一份实现,[surface] 决定编辑哪一面):顶部常驻可折叠实时预览
  * + 位置/文字与语言/效果/颜色/锁屏卡片/两个显示区域全部外观项 + 各选项弹窗。
  *
  * 原独立外观编辑器页已整块并入「设置」页的息屏/锁屏分段(去掉入口行),本组件即该分段的内容:
  * 自带滚动(预览常驻在列表上方,调节下方选项时效果实时可见),调用方以 weight 占满剩余高度,
- * [header]/[footer] 用来把分段自己的条目(息屏歌词开关 / 息屏行为入口 / 锁屏唤醒)插在列表首尾。
+ * [header]/[footerSections] 用来把分段自己的条目(息屏歌词开关 / 息屏行为入口 / 锁屏唤醒)插在列表首尾。
  */
 @Composable
 internal fun LyricAppearanceSection(
@@ -205,7 +215,7 @@ internal fun LyricAppearanceSection(
     multiLineStyle: Boolean = false,
     modifier: Modifier = Modifier,
     header: (@Composable () -> Unit)? = null,
-    footer: (@Composable () -> Unit)? = null,
+    footerSections: List<AppearanceFooterSection> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
     onRegisterAnchor: ((String, Int) -> Unit)? = null
 ) {
@@ -225,11 +235,19 @@ internal fun LyricAppearanceSection(
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(observer) }
     }
     // 状态按曲面重建:两个分段复用同一实现,切分段即换编辑面(文档同源,各自只改本面)。
+    // 多行歌词页编辑独立的 lockscreen_multi 配置,与原版歌词设置互不影响。
+    val editSurface = if (
+        multiLineStyle && surface == SceneCompiler.SURFACE_LOCKSCREEN
+    ) {
+        SceneCompiler.SURFACE_LOCKSCREEN_MULTI
+    } else {
+        surface
+    }
     var editorState by remember(surface, multiLineStyle) {
         mutableStateOf(
             CustomizationEditorState(
                 CustomizationRepository.loadDocument(context),
-                surface
+                editSurface
             )
         )
     }
@@ -468,7 +486,9 @@ internal fun LyricAppearanceSection(
         }
     }
 
-    val selectedProfile = editorState.document.profiles[editorState.selectedSurface] ?: SurfaceProfile()
+    val selectedProfile = editorState.document.profiles[editorState.selectedSurface]
+        ?: editorState.document.profiles[surface]
+        ?: SurfaceProfile()
     // 锁屏歌词卡相对媒体卡的位置:与「位置」锚点同屏编辑,避免出现第二个重复的位置开关。
     var lockscreenCardPlacement by remember {
         mutableStateOf(
@@ -485,9 +505,19 @@ internal fun LyricAppearanceSection(
         selectedProfile.hideAlbumWhenSameAsTitle ?: editorState.document.hideAlbumWhenSameAsTitle
     val effectiveDuetMarkers = selectedProfile.duetMarkers ?: editorState.document.duetMarkers
     // 预览走与实机相同的编译管线(归一化/白名单),编辑后立即反映最终生效效果,所见即所得
-    val compiledPreviewProfile = remember(editorState.document, editorState.selectedSurface) {
-        SceneCompiler.compile(editorState.document)
-            .profiles.getValue(editorState.selectedSurface)
+    val compiledPreviewProfile = remember(
+        editorState.document,
+        surface,
+        multiLineStyle
+    ) {
+        val compiled = SceneCompiler.compile(editorState.document)
+            .profiles.getValue(surface)
+        // 多行歌词栈没有歌词框,频谱固定走底部条带;预览也按同一口径显示。
+        if (multiLineStyle) {
+            compiled.copy(spectrum = compiled.spectrum.copy(background = false))
+        } else {
+            compiled
+        }
     }
     var previewCollapsed by rememberSaveable { mutableStateOf(false) }
     // 分组跳转条:列表很长时先定位分组,不在整页里盲滚。
@@ -511,6 +541,25 @@ internal fun LyricAppearanceSection(
             add(R.string.section_colors to GlobalSearchAnchor.APPEARANCE_COLORS)
             if (!multiLineStyle && surface == SceneCompiler.SURFACE_LOCKSCREEN) {
                 add(R.string.section_lockscreen_card to GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_CARD)
+            }
+            if (surface == SceneCompiler.SURFACE_AOD) {
+                add(
+                    R.string.title_aod_behavior_settings to
+                        GlobalSearchAnchor.APPEARANCE_BOTH_SURFACES
+                )
+            } else {
+                add(
+                    R.string.section_lockscreen_wake to
+                        GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_WAKE
+                )
+                add(
+                    R.string.section_lockscreen_material to
+                        GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_MATERIAL
+                )
+                add(
+                    R.string.section_hmc_features to
+                        GlobalSearchAnchor.APPEARANCE_HMC_FEATURES
+                )
             }
         }
     }
@@ -553,7 +602,7 @@ internal fun LyricAppearanceSection(
         AnimatedVisibility(visible = !previewCollapsed) {
             AppearanceLivePreview(
                 profile = compiledPreviewProfile,
-                scenario = editorState.selectedSurface,
+                scenario = surface,
                 // 内容项取本面编译后的已解析值(含文档级兜底),预览与实机同源。
                 metadataParts = compiledPreviewProfile.metadataParts,
                 metadataSeparators = compiledPreviewProfile.metadataSeparators,
@@ -686,9 +735,9 @@ internal fun LyricAppearanceSection(
                         steps = MULTI_LINE_DISTANCE_BLUR_START_MAX -
                             MULTI_LINE_DISTANCE_BLUR_START_MIN - 1
                     )
-                    // API 37 背景虚化:整屏或只垫在歌词行后面。低版本系统没有该能力,
-                    // 设置项本身也不展示,避免出现拨了没反应的开关。
-                    if (android.os.Build.VERSION.SDK_INT >= 37) {
+                    // OS4 实时模糊:整屏或只垫在歌词行后面。以系统代际为准(OS4.0.2 的
+                    // SystemUI SDK_INT 不一定报 37),非 OS4 不展示,避免拨了没反应的开关。
+                    if (com.eza.hyperglow.root.utils.PlatformVersion.isHyperOs4OrNewer) {
                         AodChoiceRow(
                             AodChoiceKind.MULTI_LINE_BLUR,
                             selectedProfile.multiLineBlur
@@ -791,17 +840,6 @@ internal fun LyricAppearanceSection(
                         steps = MULTI_LINE_TEXT_SIZE_PERCENT_MAX -
                             MULTI_LINE_TEXT_SIZE_PERCENT_MIN - 1
                     )
-                    SwitchPreference(
-                        selectedProfile.multiLineTextShadow,
-                        { enabled ->
-                            updateSelected { it.copy(multiLineTextShadow = enabled) }
-                        },
-                        stringResource(R.string.setting_multi_line_text_shadow),
-                        modifier = Modifier.searchRowAnchor(
-                            SearchRowKeys.APPEARANCE_MULTI_LINE_TEXT_SHADOW
-                        ),
-                        summary = stringResource(R.string.summary_multi_line_text_shadow)
-                    )
                 }
             }
         }
@@ -811,10 +849,26 @@ internal fun LyricAppearanceSection(
         trackedItem {
             SettingsCard {
                 val lockscreenSurface =
-                    editorState.selectedSurface == SceneCompiler.SURFACE_LOCKSCREEN
+                    surface == SceneCompiler.SURFACE_LOCKSCREEN
                 // 媒体卡上/下是 OS4 专属:OS4 只保留这两项,OS3 保持原来的 5 项。
                 val supportsMediaPlacement = lockscreenSurface &&
                     com.eza.hyperglow.root.utils.PlatformVersion.isHyperOs4OrNewer
+                val followLockscreen = surface == SceneCompiler.SURFACE_AOD &&
+                    selectedProfile.aodAlignLockscreenLayout
+                if (surface == SceneCompiler.SURFACE_AOD) {
+                    SwitchPreference(
+                        selectedProfile.aodAlignLockscreenLayout,
+                        { enabled ->
+                            updateSelected { it.copy(aodAlignLockscreenLayout = enabled) }
+                        },
+                        stringResource(R.string.setting_aod_align_lockscreen),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_AOD_ALIGN_LOCKSCREEN
+                        ),
+                        summary = stringResource(R.string.summary_aod_align_lockscreen)
+                    )
+                }
+                if (!followLockscreen) {
                 val positionValue = when {
                     !supportsMediaPlacement -> selectedProfile.anchor
                     lockscreenCardPlacement == "above_media" -> "above_media_card"
@@ -868,21 +922,17 @@ internal fun LyricAppearanceSection(
                         selectedProfile.widthFraction.toString()
                     ) { value -> updateSelected { it.copy(widthFraction = value.toFloat()) } }
                 }
-                // 息屏没有卡片背景,高度档位无视觉意义(编译期固定为最小档),
-                // 不提供高度设置;锁屏卡片保留高度档位。
-                if (editorState.selectedSurface != SceneCompiler.SURFACE_AOD) {
-                    AodChoiceRow(
+                AodChoiceRow(
+                    AodChoiceKind.HEIGHT,
+                    selectedProfile.maxHeightFraction.toString()
+                ) {
+                    openChoice(
                         AodChoiceKind.HEIGHT,
+                        listOf("0.3", "0.4", "0.5", "0.6", "0.7", "0.8"),
                         selectedProfile.maxHeightFraction.toString()
-                    ) {
-                        openChoice(
-                            AodChoiceKind.HEIGHT,
-                            listOf("0.4", "0.5", "0.6", "0.7"),
-                            selectedProfile.maxHeightFraction.toString()
-                        ) { value ->
-                            updateSelected {
-                                it.copy(maxHeightFraction = value.toFloat())
-                            }
+                    ) { value ->
+                        updateSelected {
+                            it.copy(maxHeightFraction = value.toFloat())
                         }
                     }
                 }
@@ -903,6 +953,7 @@ internal fun LyricAppearanceSection(
                     valueRange = 0f..100f,
                     steps = 20
                 )
+                }
                 AodChoiceRow(AodChoiceKind.OVERLAP, selectedProfile.collisionPolicy) {
                     openChoice(
                         AodChoiceKind.OVERLAP,
@@ -1248,6 +1299,9 @@ internal fun LyricAppearanceSection(
                     }
                     TextSizePreference(
                         title = stringResource(R.string.setting_song_info_size),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_METADATA_SIZE
+                        ),
                         percent = selectedProfile.metadataSizePercent.coerceIn(50, 200),
                         onDecrease = {
                             updateSelected {
@@ -1286,6 +1340,9 @@ internal fun LyricAppearanceSection(
                     ) {
                         TextSizePreference(
                             title = stringResource(R.string.setting_song_info_artist_size),
+                            modifier = Modifier.searchRowAnchor(
+                                SearchRowKeys.APPEARANCE_METADATA_ARTIST_SIZE
+                            ),
                             percent = selectedProfile.metadataArtistSizePercent.coerceIn(
                                 MIN_SONG_INFO_ARTIST_SIZE_PERCENT,
                                 MAX_SONG_INFO_ARTIST_SIZE_PERCENT
@@ -1320,6 +1377,9 @@ internal fun LyricAppearanceSection(
                     // 内容编辑:勾选/排序显示部分(歌名/歌手/专辑),并逐槽独立选择相邻两项之间的分隔符。
                     ArrowPreference(
                         title = stringResource(R.string.setting_song_info_parts),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_METADATA_PARTS
+                        ),
                         summary = metadataPartsDisplayLabel(context, effectiveMetadataParts),
                         onClick = { activePartsEditor = true }
                     )
@@ -1569,6 +1629,180 @@ internal fun LyricAppearanceSection(
                     modifier = Modifier.searchRowAnchor(SearchRowKeys.APPEARANCE_CUSTOM_FONT),
                     onClick = { fontImportLauncher.launch(arrayOf("*/*")) }
                 )
+                SwitchPreference(
+                    selectedProfile.effectiveLyricTextShadow(multiLineStyle),
+                    { enabled -> updateSelected { it.copy(lyricTextShadow = enabled) } },
+                    stringResource(R.string.setting_lyric_text_shadow),
+                    modifier = Modifier.searchRowAnchor(
+                        SearchRowKeys.APPEARANCE_LYRIC_TEXT_SHADOW
+                    ),
+                    summary = stringResource(R.string.summary_lyric_text_shadow)
+                )
+                if (selectedProfile.effectiveLyricTextShadow(multiLineStyle)) {
+                    SliderPreference(
+                        value = selectedProfile.lyricTextShadowOpacityPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricTextShadowOpacityPercent = percent.roundToInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_text_shadow_opacity),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_TEXT_SHADOW_OPACITY
+                        ),
+                        summary = stringResource(R.string.summary_lyric_text_shadow_opacity),
+                        valueText = "${selectedProfile.lyricTextShadowOpacityPercent}%",
+                        valueRange = 0f..100f,
+                        steps = 19
+                    )
+                    SliderPreference(
+                        value = selectedProfile.lyricTextShadowBlurPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricTextShadowBlurPercent = percent.roundToInt()
+                                        .coerceIn(0, 200)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_text_shadow_blur),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_TEXT_SHADOW_BLUR
+                        ),
+                        summary = stringResource(R.string.summary_lyric_text_shadow_blur),
+                        valueText = "${selectedProfile.lyricTextShadowBlurPercent}%",
+                        valueRange = 0f..200f,
+                        steps = 19
+                    )
+                    SliderPreference(
+                        value = selectedProfile.lyricTextShadowOffsetXPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricTextShadowOffsetXPercent = percent.roundToInt()
+                                        .coerceIn(-100, 100)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_text_shadow_offset_x),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_TEXT_SHADOW_OFFSET_X
+                        ),
+                        summary = stringResource(R.string.summary_lyric_text_shadow_offset_x),
+                        valueText = "${selectedProfile.lyricTextShadowOffsetXPercent}%",
+                        valueRange = -100f..100f,
+                        steps = 19
+                    )
+                    SliderPreference(
+                        value = selectedProfile.lyricTextShadowOffsetYPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricTextShadowOffsetYPercent = percent.roundToInt()
+                                        .coerceIn(-100, 300)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_text_shadow_offset_y),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_TEXT_SHADOW_OFFSET_Y
+                        ),
+                        summary = stringResource(R.string.summary_lyric_text_shadow_offset_y),
+                        valueText = "${selectedProfile.lyricTextShadowOffsetYPercent}%",
+                        valueRange = -100f..300f,
+                        steps = 19
+                    )
+                }
+                SliderPreference(
+                    value = selectedProfile.lyricActiveSungOpacityPercent.toFloat(),
+                    onValueChange = { percent ->
+                        updateSelected {
+                            it.copy(
+                                lyricActiveSungOpacityPercent = percent.roundToInt()
+                                    .coerceIn(0, 100)
+                            )
+                        }
+                    },
+                    title = stringResource(R.string.setting_lyric_active_sung_opacity),
+                    modifier = Modifier.searchRowAnchor(
+                        SearchRowKeys.APPEARANCE_LYRIC_ACTIVE_SUNG_OPACITY
+                    ),
+                    summary = stringResource(R.string.summary_lyric_active_sung_opacity),
+                    valueText = "${selectedProfile.lyricActiveSungOpacityPercent}%",
+                    valueRange = 0f..100f,
+                    steps = 19
+                )
+                SliderPreference(
+                    value = selectedProfile.lyricActiveUnsungOpacityPercent.toFloat(),
+                    onValueChange = { percent ->
+                        updateSelected {
+                            it.copy(
+                                lyricActiveUnsungOpacityPercent = percent.roundToInt()
+                                    .coerceIn(0, 100)
+                            )
+                        }
+                    },
+                    title = stringResource(R.string.setting_lyric_active_unsung_opacity),
+                    modifier = Modifier.searchRowAnchor(
+                        SearchRowKeys.APPEARANCE_LYRIC_ACTIVE_UNSUNG_OPACITY
+                    ),
+                    summary = stringResource(R.string.summary_lyric_active_unsung_opacity),
+                    valueText = "${selectedProfile.lyricActiveUnsungOpacityPercent}%",
+                    valueRange = 0f..100f,
+                    steps = 19
+                )
+                if (multiLineStyle) {
+                    SliderPreference(
+                        value = selectedProfile.lyricUnsungOpacityPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricUnsungOpacityPercent = percent.roundToInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_unsung_opacity),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_UNSUNG_OPACITY
+                        ),
+                        summary = stringResource(R.string.summary_lyric_unsung_opacity),
+                        valueText = "${selectedProfile.lyricUnsungOpacityPercent}%",
+                        valueRange = 0f..100f,
+                        steps = 19
+                    )
+                    SliderPreference(
+                        value = selectedProfile.lyricSungOpacityPercent.toFloat(),
+                        onValueChange = { percent ->
+                            updateSelected {
+                                it.copy(
+                                    lyricSungOpacityPercent = percent.roundToInt()
+                                        .coerceIn(0, 100)
+                                )
+                            }
+                        },
+                        title = stringResource(R.string.setting_lyric_sung_opacity),
+                        modifier = Modifier.searchRowAnchor(
+                            SearchRowKeys.APPEARANCE_LYRIC_SUNG_OPACITY
+                        ),
+                        summary = stringResource(R.string.summary_lyric_sung_opacity),
+                        valueText = "${selectedProfile.lyricSungOpacityPercent}%",
+                        valueRange = 0f..100f,
+                        steps = 19
+                    )
+                }
+                SwitchPreference(
+                    selectedProfile.lyricGlassFont,
+                    { enabled -> updateSelected { it.copy(lyricGlassFont = enabled) } },
+                    stringResource(R.string.setting_lyric_glass_font),
+                    modifier = Modifier.searchRowAnchor(
+                        SearchRowKeys.APPEARANCE_LYRIC_GLASS_FONT
+                    ),
+                    summary = stringResource(R.string.summary_lyric_glass_font)
+                )
             }
         }
         trackedItem(GlobalSearchAnchor.APPEARANCE_EFFECTS) { SmallTitle(text = stringResource(R.string.section_effects)) }
@@ -1761,17 +1995,22 @@ internal fun LyricAppearanceSection(
                             }
                         }
                     }
-                    SwitchPreference(
-                        selectedProfile.spectrum.background,
-                        { background ->
-                            updateSelected {
-                                it.copy(spectrum = it.spectrum.copy(background = background))
-                            }
-                        },
-                        stringResource(R.string.setting_spectrum_background),
-                        modifier = Modifier.searchRowAnchor(SearchRowKeys.APPEARANCE_SPECTRUM_BACKGROUND),
-                        summary = stringResource(R.string.summary_spectrum_background)
-                    )
+                    // 多行歌词栈是整块文字层,没有「歌词框」;背景层选项只属于原版/AOD 画布。
+                    if (!multiLineStyle) {
+                        SwitchPreference(
+                            selectedProfile.spectrum.background,
+                            { background ->
+                                updateSelected {
+                                    it.copy(spectrum = it.spectrum.copy(background = background))
+                                }
+                            },
+                            stringResource(R.string.setting_spectrum_background),
+                            modifier = Modifier.searchRowAnchor(
+                                SearchRowKeys.APPEARANCE_SPECTRUM_BACKGROUND
+                            ),
+                            summary = stringResource(R.string.summary_spectrum_background)
+                        )
+                    }
                     SliderPreference(
                         value = selectedProfile.spectrum.opacity.toFloat(),
                         onValueChange = { percent ->
@@ -1789,7 +2028,7 @@ internal fun LyricAppearanceSection(
                         valueRange = 10f..100f,
                         steps = 9
                     )
-                    if (editorState.selectedSurface == SceneCompiler.SURFACE_AOD) {
+                    if (surface == SceneCompiler.SURFACE_AOD) {
                         SliderPreference(
                             value = selectedProfile.spectrum.yOffsetPercent.toFloat(),
                             onValueChange = { percent ->
@@ -1810,7 +2049,7 @@ internal fun LyricAppearanceSection(
                             steps = 20
                         )
                     }
-                    if (!selectedProfile.spectrum.background) {
+                    if (multiLineStyle || !selectedProfile.spectrum.background) {
                         SliderPreference(
                             value = selectedProfile.spectrum.heightPercent.toFloat(),
                             onValueChange = { percent ->
@@ -1853,6 +2092,9 @@ internal fun LyricAppearanceSection(
                     if (selectedProfile.spectrum.source == "capture") {
                         SpectrumCaptureSwitch(
                             pending = spectrumCapturePending,
+                            modifier = Modifier.searchRowAnchor(
+                                SearchRowKeys.APPEARANCE_SPECTRUM_CAPTURE
+                            ),
                             onToggle = { enabled ->
                                 if (enabled) {
                                     requestSpectrumRecordAudio()
@@ -1909,7 +2151,11 @@ internal fun LyricAppearanceSection(
         trackedItem(GlobalSearchAnchor.APPEARANCE_COLORS) { SmallTitle(text = stringResource(R.string.section_colors)) }
         trackedItem {
             SettingsCard {
-                PaletteColor.entries.forEach { paletteKey ->
+                PaletteColor.entries
+                    .filter { paletteKey ->
+                        paletteColorEffective(paletteKey, selectedProfile, multiLineStyle)
+                    }
+                    .forEach { paletteKey ->
                     val currentToken = paletteValue(selectedProfile.palette, paletteKey)
                     ArrowPreference(
                         title = stringResource(paletteKey.titleRes),
@@ -1944,7 +2190,7 @@ internal fun LyricAppearanceSection(
             }
         }
         // 单行歌词卡片的材质/进度组只在原版页面出现;多行栈是整块文字层,没有这张卡片。
-        if (editorState.selectedSurface == SceneCompiler.SURFACE_LOCKSCREEN && !multiLineStyle) {
+        if (surface == SceneCompiler.SURFACE_LOCKSCREEN && !multiLineStyle) {
             trackedItem(GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_CARD) { SmallTitle(text = stringResource(R.string.section_lockscreen_card)) }
             trackedItem {
                 SettingsCard {
@@ -2056,8 +2302,15 @@ internal fun LyricAppearanceSection(
                 }
             }
         }
-        footer?.let { slot ->
-            trackedItem(GlobalSearchAnchor.APPEARANCE_BOTH_SURFACES) { slot() }
+        footerSections.forEach { section ->
+            trackedItem(section.anchor) {
+                Column {
+                    section.titleRes?.let { title ->
+                        SmallTitle(text = stringResource(title))
+                    }
+                    section.content()
+                }
+            }
         }
         }
     }
@@ -2502,6 +2755,8 @@ internal fun collectDemoSnapshot(
         nextLine = lines[(index + 1) % lines.size].original,
         nextLineRomanized = lines[(index + 1) % lines.size].romanized,
         nextLineTranslated = lines[(index + 1) % lines.size].translated,
+        upcomingLines = (1 until minOf(lines.size, 6))
+            .map { offset -> lines[(index + offset) % lines.size].original },
         metadata = composeSongMetadata(
             title = track.title,
             artist = track.artist,
@@ -2947,7 +3202,7 @@ private fun AodChoiceRow(
 
 /** 圆角色块,展示某语义色键当前生效的颜色;放在颜色行的起始位置。 */
 @Composable
-private fun ColorSwatch(argb: Int) {
+internal fun ColorSwatch(argb: Int) {
     Box(
         Modifier
             .padding(end = 12.dp)
@@ -2969,10 +3224,30 @@ private fun PaletteColorPickerDialog(
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AppDialog(
-        motion = appDialogMotion,
+    ColorPickerDialog(
         title = stringResource(R.string.dialog_pick_color),
         summary = stringResource(key.titleRes),
+        currentArgb = currentArgb,
+        onPick = onPick,
+        onReset = onReset,
+        onDismiss = onDismiss
+    )
+}
+
+/** 通用取色对话框(歌词语义色、边缘光效进度条颜色等共用)。 */
+@Composable
+internal fun ColorPickerDialog(
+    title: String,
+    summary: String,
+    currentArgb: Int,
+    onPick: (Int) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AppDialog(
+        motion = appDialogMotion,
+        title = title,
+        summary = summary,
         show = true,
         onDismissRequest = onDismiss
     ) {
@@ -3008,6 +3283,39 @@ private fun PaletteColorPickerDialog(
             }
         }
     }
+}
+
+/** 颜色页按当前配置筛选真正生效的语义色键(无效项不渲染)。 */
+internal fun paletteColorEffective(
+    key: PaletteColor,
+    profile: SurfaceProfile,
+    multiLineStyle: Boolean
+): Boolean = when (key) {
+    PaletteColor.METADATA_TEXT -> !multiLineStyle && profile.metadataVisible
+    PaletteColor.NEXT_LINE_TEXT -> if (multiLineStyle) {
+        com.eza.hyperglow.customization.normalizeMultiLineHistoryLines(
+            profile.multiLineHistoryLines
+        ) + com.eza.hyperglow.customization.normalizeMultiLineNextLines(
+            profile.multiLineNextLines
+        ) > 0
+    } else {
+        profile.showNextLine || profile.secondaryNextLine
+    }
+    PaletteColor.ACCENT -> (
+        profile.spectrum.enabled &&
+            profile.spectrum.customColor.isBlank() &&
+            profile.spectrum.color != "primary"
+        ) || profile.wordEffect != null
+    PaletteColor.SECONDARY_TEXT -> {
+        val mode = com.eza.hyperglow.customization.normalizeAuxMode(profile.secondaryMode)
+        mode != "Main only" && (
+            com.eza.hyperglow.customization.auxShowsTranslation(mode) ||
+                com.eza.hyperglow.customization.auxShowsReading(mode) ||
+                com.eza.hyperglow.customization.auxHarmonyShown(mode)
+            )
+    }
+    PaletteColor.UNSUNG_TEXT -> profile.animation != "Minimal" || profile.wordEffect != null
+    PaletteColor.SUNG_TEXT, PaletteColor.GLOW -> true
 }
 
 /**
@@ -3395,7 +3703,8 @@ private fun choiceDisplayLabel(
 @Composable
 private fun SpectrumCaptureSwitch(
     pending: Boolean,
-    onToggle: (Boolean) -> Unit
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val running by SpectrumCaptureState.running.collectAsState()
     val error by SpectrumCaptureState.error.collectAsState()
@@ -3403,6 +3712,7 @@ private fun SpectrumCaptureSwitch(
         running || pending,
         onToggle,
         stringResource(R.string.setting_spectrum_capture),
+        modifier = modifier,
         summary = stringResource(R.string.summary_spectrum_capture)
     )
     val message = error
@@ -3699,6 +4009,10 @@ private fun appearanceSectionIcon(anchor: String): VariableSymbol = when (anchor
     GlobalSearchAnchor.APPEARANCE_SPRITES -> AppSymbols.Layers
     GlobalSearchAnchor.APPEARANCE_COLORS -> AppSymbols.Photos
     GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_CARD -> AppSymbols.Lock
+    GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_WAKE -> AppSymbols.Lock
+    GlobalSearchAnchor.APPEARANCE_LOCKSCREEN_MATERIAL -> AppSymbols.Layers
+    GlobalSearchAnchor.APPEARANCE_HMC_FEATURES -> AppSymbols.Music
+    GlobalSearchAnchor.APPEARANCE_BOTH_SURFACES -> AppSymbols.Settings
     GlobalSearchAnchor.APPEARANCE_MULTI_LINE_LAYOUT -> AppSymbols.Layers
     else -> AppSymbols.Sidebar
 }

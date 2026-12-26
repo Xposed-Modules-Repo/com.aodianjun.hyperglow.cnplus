@@ -65,6 +65,7 @@ internal class MiniPlayerController(
     internal val sessions = context.getSystemService(MediaSessionManager::class.java)
     private val audio = context.getSystemService(AudioManager::class.java)
     override var player: MiniPlayerView? = null
+    private var edgeOverlay: CapsuleEdgeOverlayView? = null
     override var controller: MediaController? = null
     var header: WeakReference<View>? = null
     private val suppressedHeaders = WeakViewOverrideRegistry<View>()
@@ -138,6 +139,11 @@ internal class MiniPlayerController(
         }
         shortcutDiscs.updateDiscs()
         binding.lottiesFollowSight()
+        edgeOverlay?.let { overlay ->
+            val motion = !followMatrixIsIdentity()
+            overlay.setFollowMotion(motion, if (motion) lastFollow else null)
+            overlay.syncTarget()
+        }
         true
     } finally { android.os.Trace.endSection() } }
 
@@ -685,7 +691,9 @@ internal class MiniPlayerController(
         // stopwatch came out smaller than the pill's (2026-09-25).
         val moving = binding.focusLottie(view, note?.anim)
         view.setLive(binding.liveArt(view, note?.live))
-        val picture: Any? = if (key == MUSIC_ISLAND) (binding.thumbShown ?: cachedCover) else moving ?: note?.icon
+        val picture: Any? = if (key == MUSIC_ISLAND) (binding.thumbShown ?: cachedCover) else moving ?: note?.let {
+            noteDisplayIcon(context, it)
+        }
         // Another island in a small island that is showing, nothing else moving it (a switch
         // animates its own): it comes up anew in the place rather than just changing its picture.
         if (previous != null && previous != key && showing && swapMotion.swap == null && !islandDragging &&
@@ -1779,6 +1787,8 @@ internal class MiniPlayerController(
         noteMorphMotion.dropFlight()
         spareViews.forEach { runCatching { host.removeView(it) } }
         spareViews.clear()
+        edgeOverlay?.let { runCatching { host.removeView(it) } }
+        edgeOverlay = null
         player?.let { runCatching { host.removeView(it) } }
         player = null
         controller = null
@@ -2282,6 +2292,16 @@ internal class MiniPlayerController(
     }
 
     /**
+     * Read the stored HMC config again on the next refresh. applyConfig calls this before its
+     * own refresh because the SharedPreferences callback can be delivered on a later loop turn;
+     * without it a style switch written now rendered with the stale config until restart.
+     */
+    fun invalidateConfig() {
+        configStale = true
+        scheduleRefresh()
+    }
+
+    /**
      * Busy for the row switching to an island that has just taken the pill's place: the motions
      * that keep it from starting (M0, the subset as it was).
      */
@@ -2458,6 +2478,7 @@ internal class MiniPlayerController(
             player = it
             host.addView(it, lockScreenLayerIndex(), ViewGroup.LayoutParams(1, 1))
             HmcGen.ownView(host, it)
+            ensureEdgeOverlay(it)
         }
         if (music != null) binding.trackMusic(music)
         // A notification let out and on its way home to the pill is not among the notes yet - nor
@@ -2830,6 +2851,34 @@ internal class MiniPlayerController(
         }
     }
 
+    private fun ensureEdgeOverlay(pill: MiniPlayerView) {
+        val existing = edgeOverlay
+        if (existing != null) {
+            existing.target = pill
+            return
+        }
+        val overlay = CapsuleEdgeOverlayView(context).also {
+            it.target = pill
+            val at = host.indexOfChild(pill).let { index -> if (index >= 0) index + 1 else host.childCount }
+            host.addView(it, at, ViewGroup.LayoutParams(-1, -1))
+            HmcGen.ownView(host, it)
+        }
+        edgeOverlay = overlay
+    }
+
+    internal fun invalidateEdgeOverlay() {
+        edgeOverlay?.invalidate()
+    }
+
+    private fun followMatrixIsIdentity(): Boolean {
+        val v = lastFollow
+        return kotlin.math.abs(v[0] - 1f) < 1e-4f && kotlin.math.abs(v[1]) < 1e-4f &&
+            kotlin.math.abs(v[2]) < 0.5f && kotlin.math.abs(v[3]) < 1e-4f &&
+            kotlin.math.abs(v[4] - 1f) < 1e-4f && kotlin.math.abs(v[5]) < 0.5f &&
+            kotlin.math.abs(v[6]) < 1e-4f && kotlin.math.abs(v[7]) < 1e-4f &&
+            kotlin.math.abs(v[8] - 1f) < 1e-4f
+    }
+
     /** The row laid out again on the next frame, for `op fod`. */
     fun relayout() = schedulePosition()
 
@@ -3071,6 +3120,11 @@ internal class MiniPlayerController(
             view.layoutParams = view.layoutParams.apply { this.width = pillWidth; this.height = height }
             schedulePosition()
         }
+    }
+
+    override fun musicCapsuleTap() {
+        if (sessionSource.switchMediaSession()) return
+        cardExchange.openCover()
     }
 
     override fun togglePlayback() = command(
