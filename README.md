@@ -284,6 +284,10 @@ before opening a pull request:
 - [zyl6932/HyperMusicCover](https://github.com/zyl6932/HyperMusicCover) — the lock-screen island
   runtime, multi-line lyric stack, lyrics lookup/parsing chain and related lock-screen
   enhancements ported into the HMC package (AGPL-3.0; see [NOTICE](NOTICE)).
+- [Askt-clot/HyperAlive](https://github.com/Askt-clot/HyperAlive) — the HyperOS 4 AOD keep-alive
+  and lockscreen ↔ AOD transition approach (display-hold seam, Doze/display-state linkage and
+  suppression of the native wallpaper fade / black-layer animation while sleeping); referenced
+  for the transition hooks and reimplemented in HyperGlow (MIT).
 - [limczhh/HyperLyric](https://github.com/limczhh/HyperLyric) — the referenced project HyperGlow
   adapts code from, which this fork inherits.
 - [1812z/HyperIsland](https://github.com/1812z/HyperIsland) — the configuration-preset data model
@@ -452,6 +456,7 @@ JAVA_HOME=/path/to/jdk21 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
 - [amarinne/hyperglow](https://github.com/amarinne/hyperglow) —— 本 CN+ 重打包版所基于的上游项目。
 - [zyl6932/HyperMusicCover](https://github.com/zyl6932/HyperMusicCover) —— 移植到 HMC 包中的锁屏岛运行时、多行歌词栈、在线取词/歌词解析链路及相关锁屏增强（AGPL-3.0，见 [NOTICE](NOTICE)）。
+- [Askt-clot/HyperAlive](https://github.com/Askt-clot/HyperAlive) —— HyperOS 4 上的息屏保活与锁屏 ↔ 息屏过渡参考实现（显示状态保活接缝、Doze/显示状态联动，以及壁纸休眠时系统淡出/黑屏动画的抑制）；HyperGlow 的息屏/锁屏过渡 hook 参考其思路并自行实现（MIT）。
 - [limczhh/HyperLyric](https://github.com/limczhh/HyperLyric) —— HyperGlow 改编借鉴其代码的参考项目，本 fork 沿用了该代码。
 - [1812z/HyperIsland](https://github.com/1812z/HyperIsland) —— HyperGlow 的配置预设页参考了其配置预设数据模型（分节快照、本地/云端预设、上传/审核流程）与匿名 Hub 思路；锁屏卡片的材质边缘 shader 与材质调节参数集改编自其实现（MIT）。参见 [NOTICE](NOTICE)。
 - [Andrea-lyz/ColorOS-Live-Lyrics-Bridge](https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge) —— 歌词摄取路径的多项加固（翻译 lane 对齐、词级时间轴修复、文本清洗、开头元数据清理）改编自其实现。
