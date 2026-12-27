@@ -141,6 +141,7 @@ internal object SearchRowKeys {
     const val APPEARANCE_ARTWORK_SPIN = "appearance_artwork_spin"
     const val APPEARANCE_ARTWORK_SPIN_WHEN_PAUSED = "appearance_artwork_spin_when_paused"
     const val APPEARANCE_SPECTRUM_ENABLED = "appearance_spectrum_enabled"
+    const val APPEARANCE_SPECTRUM_PROGRESS_BAR = "appearance_spectrum_progress_bar"
     const val APPEARANCE_SPECTRUM_BACKGROUND = "appearance_spectrum_background"
     const val APPEARANCE_SPECTRUM_OPACITY = "appearance_spectrum_opacity"
     const val APPEARANCE_SPECTRUM_Y_OFFSET = "appearance_spectrum_y_offset"
@@ -154,6 +155,8 @@ internal object SearchRowKeys {
     const val APPEARANCE_MATERIAL_TUNING = "appearance_material_tuning"
     const val APPEARANCE_CARD_TRANSPARENCY = "appearance_card_transparency"
     const val APPEARANCE_SPECTRUM_COLOR = "appearance_spectrum_color"
+    const val APPEARANCE_EMBED_SHOW_PROGRESS = "appearance_embed_show_progress"
+    const val APPEARANCE_EMBED_SHOW_CONTROLS = "appearance_embed_show_controls"
     const val APPEARANCE_CUSTOM_FONT = "appearance_custom_font"
     const val APPEARANCE_LYRIC_SIZE = "appearance_lyric_size"
     const val APPEARANCE_LYRIC_AUTO_SIZE = "appearance_lyric_auto_size"
@@ -289,10 +292,12 @@ internal data class GlobalSearchEntry(
     val requiresExperimental: Boolean = false,
     /**
      * 命中锁屏外观条目时要切换到的歌词样式页:true=多行歌词栈,false=原版歌词单行卡,
-     * null=不切换(两页都有的通用项/其他页面)。锁屏有两页、息屏只有单页,只在目标分段
-     * 为锁屏(1)时生效。
+     * null=不切换(通用项/其他页面)。锁屏有多页、息屏只有单页,只在目标分段为锁屏(1)
+     * 时生效。内嵌媒体卡与"原版"共用同一编辑页,所以 false 不会把内嵌样式退回原版。
      */
-    val lockscreenMultiLine: Boolean? = null
+    val lockscreenMultiLine: Boolean? = null,
+    /** 显式指定要切换的锁屏歌词样式(样式页入口条目:原版 / 多行 / 内嵌媒体卡);优先于上方页归属。 */
+    val lockscreenStyle: LockscreenStyle? = null
 )
 
 private fun SettingsTab.navLabelRes(): Int = when (this) {
@@ -378,6 +383,13 @@ private val BASE_SEARCH_ENTRIES: List<GlobalSearchEntry> = listOf(
         sectionLabelRes = R.string.section_permission_status,
         tab = SettingsTab.STATUS,
         keywords = "通知 权限 notification permission",
+        anchor = GlobalSearchAnchor.STATUS_PERMISSION
+    ),
+    GlobalSearchEntry(
+        titleRes = R.string.label_notification_access,
+        sectionLabelRes = R.string.section_permission_status,
+        tab = SettingsTab.STATUS,
+        keywords = "通知使用权 通知访问 媒体会话 歌曲图片 notification access listener artwork",
         anchor = GlobalSearchAnchor.STATUS_PERMISSION
     ),
     GlobalSearchEntry(
@@ -678,7 +690,8 @@ private fun appearanceRow(
     rowAnchor: String,
     keywords: String,
     appearanceSection: Int? = null,
-    lockscreenMultiLine: Boolean? = null
+    lockscreenMultiLine: Boolean? = null,
+    lockscreenStyle: LockscreenStyle? = null
 ): GlobalSearchEntry = GlobalSearchEntry(
     titleRes = titleRes,
     sectionLabelRes = sectionLabelRes,
@@ -688,7 +701,8 @@ private fun appearanceRow(
     appearanceSection = appearanceSection,
     anchor = anchor,
     rowAnchor = rowAnchor,
-    lockscreenMultiLine = lockscreenMultiLine
+    lockscreenMultiLine = lockscreenMultiLine,
+    lockscreenStyle = lockscreenStyle
 )
 
 /** 外观下拉项:行级 key 由 [AodChoiceKind] 自动生成,和 AodChoiceRow 里的登记保持一致。 */
@@ -1127,7 +1141,7 @@ private val APPEARANCE_ROW_ENTRIES: List<GlobalSearchEntry> = listOf(
         AodChoiceKind.FONT,
         R.string.section_effects,
         GlobalSearchAnchor.APPEARANCE_TEXT_STYLE,
-        "字体 字形 font"
+        "字体 字形 跟随系统 系统字体 HyperOS MiSans font follow system"
     ),
     appearanceRow(
         R.string.action_import_custom_font,
@@ -1312,6 +1326,14 @@ private val APPEARANCE_ROW_ENTRIES: List<GlobalSearchEntry> = listOf(
         "频谱 颜色 spectrum color"
     ),
     appearanceRow(
+        R.string.setting_spectrum_progress_bar,
+        R.string.summary_spectrum_progress_bar,
+        R.string.section_spectrum,
+        GlobalSearchAnchor.APPEARANCE_SPECTRUM,
+        SearchRowKeys.APPEARANCE_SPECTRUM_PROGRESS_BAR,
+        "频谱 进度条 音乐进度 播放进度 高亮 已播 已走 spectrum progress bar highlight"
+    ),
+    appearanceRow(
         R.string.setting_spectrum_background,
         R.string.summary_spectrum_background,
         R.string.section_spectrum,
@@ -1401,7 +1423,8 @@ private val APPEARANCE_ROW_ENTRIES: List<GlobalSearchEntry> = listOf(
         appearanceSection = 1,
         anchor = GlobalSearchAnchor.APPEARANCE_HEADER,
         rowAnchor = SearchRowKeys.APPEARANCE_LYRIC_STYLE,
-        lockscreenMultiLine = false
+        lockscreenMultiLine = false,
+        lockscreenStyle = LockscreenStyle.ORIGINAL
     ),
     GlobalSearchEntry(
         titleRes = R.string.option_lyric_style_multi_line,
@@ -1411,7 +1434,39 @@ private val APPEARANCE_ROW_ENTRIES: List<GlobalSearchEntry> = listOf(
         appearanceSection = 1,
         anchor = GlobalSearchAnchor.APPEARANCE_HEADER,
         rowAnchor = SearchRowKeys.APPEARANCE_LYRIC_STYLE,
-        lockscreenMultiLine = true
+        lockscreenMultiLine = true,
+        lockscreenStyle = LockscreenStyle.MULTI_LINE
+    ),
+    GlobalSearchEntry(
+        titleRes = R.string.option_lyric_style_embed_media_card,
+        sectionLabelRes = R.string.section_appearance,
+        tab = SettingsTab.SETTINGS,
+        keywords = "锁屏 歌词 样式 内嵌 媒体卡 原生 卡片 embed media card lyric style",
+        appearanceSection = 1,
+        anchor = GlobalSearchAnchor.APPEARANCE_HEADER,
+        rowAnchor = SearchRowKeys.APPEARANCE_LYRIC_STYLE,
+        lockscreenMultiLine = false,
+        lockscreenStyle = LockscreenStyle.EMBED_MEDIA_CARD
+    ),
+    appearanceRow(
+        R.string.setting_embed_show_progress,
+        R.string.summary_embed_show_progress,
+        R.string.section_appearance,
+        GlobalSearchAnchor.APPEARANCE_HEADER,
+        SearchRowKeys.APPEARANCE_EMBED_SHOW_PROGRESS,
+        "内嵌 媒体卡 歌词 进度条 时间 显示 隐藏 embed media card progress bar time",
+        appearanceSection = 1,
+        lockscreenStyle = LockscreenStyle.EMBED_MEDIA_CARD
+    ),
+    appearanceRow(
+        R.string.setting_embed_show_controls,
+        R.string.summary_embed_show_controls,
+        R.string.section_appearance,
+        GlobalSearchAnchor.APPEARANCE_HEADER,
+        SearchRowKeys.APPEARANCE_EMBED_SHOW_CONTROLS,
+        "内嵌 媒体卡 歌词 播放 控制 按钮 播放暂停 上一首 下一首 embed media card playback controls buttons",
+        appearanceSection = 1,
+        lockscreenStyle = LockscreenStyle.EMBED_MEDIA_CARD
     ),
     appearanceRow(
         R.string.setting_multi_line_history_lines,

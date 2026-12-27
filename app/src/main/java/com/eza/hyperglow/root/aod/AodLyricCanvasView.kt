@@ -1186,16 +1186,28 @@ internal class AodLyricCanvasView(
 
     fun setHandoffActive(active: Boolean) {
         handoffActive = active
-        if (active) {
-            exitSnapshot = null
-            transitionStartPositionMs = 0L
-            transitionPositionState = TransitionPositionState(0L, 0L)
-            transitionWallClockDriven = false
-            transitionStartedAtElapsedMs = 0L
-            transitionLastClockAtElapsedMs = 0L
-            transitionTimeline = null
-        }
+        if (active) settleLineTransitionNow()
         syncCadence()
+    }
+
+    /**
+     * 立即结束进行中的换行动画(退场/晋级位移/入场与并发行过渡),静态绘制当前目标布局。
+     * 交接采样(源行裁图/字形/几何)前调用:换行途中行带位移/缩放/透明度,而
+     * [activeLineBoundsInView]/[activeLineGlyphsInView] 取的是目标布局几何,不落定会让
+     * 飞行行起点与屏上实际绘制位置错位(亮屏交接目标同样受影响)。
+     */
+    fun settleLineTransitionNow() {
+        val hadLine = pendingLineTransition != null || exitSnapshot != null
+        val hadDuet = duetExitSnapshot != null
+        if (!hadLine && !hadDuet) return
+        endLineTransition()
+        endDuetRowTransition()
+        invalidate()
+        HookLogger.i(
+            "AodLyricCanvasView",
+            "line transition settled for handoff line=$hadLine duet=$hadDuet " +
+                "id=${System.identityHashCode(this)}"
+        )
     }
 
     /**
@@ -2123,7 +2135,22 @@ internal class AodLyricCanvasView(
             spectrumPeaks[index] = maxOf(spectrumPeaks[index] - SPECTRUM_PEAK_DECAY, next)
             if (next > maxDisplay) maxDisplay = next
         }
-        if (maxDisplay < 0.004f) return
+
+        // 音乐进度条只属于息屏画布（锁屏/内嵌媒体卡走各自的进度展示），由播放位置与
+        // 曲目时长直接推导；即使波形已衰减到零（暂停/停播）也照常显示当前进度。
+        val progress = if (surfaceKind == LyricSurfaceKind.AOD && spectrumSpec.progressBar) {
+            spectrumProgressFraction(
+                positionMs = content.positionMs,
+                durationMs = content.durationMs,
+                sampledAtElapsedMs = content.sampledAtElapsedMs,
+                speed = content.speed,
+                nowElapsedMs = now
+            )
+        } else {
+            null
+        }
+        val waveformVisible = maxDisplay >= 0.004f
+        if (!waveformVisible && progress == null) return
 
         val fade = when {
             spectrumSpec.source == "rhythm" -> 1f
@@ -2135,7 +2162,6 @@ internal class AodLyricCanvasView(
                     SPECTRUM_FADE_MS).coerceIn(0f, 1f)
             else -> 0f
         }
-        if (fade <= 0f) return
 
         val left = padLeft.toFloat() + SPECTRUM_EDGE_INSET_DP * density
         val right = (ow - padRight).toFloat() - SPECTRUM_EDGE_INSET_DP * density
@@ -2181,13 +2207,26 @@ internal class AodLyricCanvasView(
             )
             spectrumShaderKey = shaderKey
         }
-        val alpha = (255f * (spectrumSpec.opacity / 100f) * fade * handoffSpectrumAlpha)
+        val opacityFraction = spectrumSpec.opacity / 100f
+        val baseAlpha = 255f * opacityFraction * handoffSpectrumAlpha
+        val waveformAlpha = if (waveformVisible) {
+            (baseAlpha * fade).roundToInt().coerceIn(0, 255)
+        } else {
+            0
+        }
+        // 进度条/已走柱的高亮强度：不跟着频谱的低不透明度一起变暗（常见 opacity=40%），
+        // 按最低强度托底；同时不随采集帧衰减：停播/暂停后波形淡出，进度条仍停在当前位置。
+        val progressStrength = SPECTRUM_PROGRESS_MIN_STRENGTH +
+            (1f - SPECTRUM_PROGRESS_MIN_STRENGTH) * opacityFraction
+        val progressAlpha = (255f * progressStrength * handoffSpectrumAlpha)
             .roundToInt().coerceIn(0, 255)
-        if (alpha == 0) return
-        spectrumPaint.shader = spectrumShader
-        spectrumPaint.alpha = alpha
-        spectrumPeakPaint.shader = spectrumShader
-        spectrumPeakPaint.alpha = (alpha * 0.55f).roundToInt().coerceIn(0, 255)
+        if (waveformAlpha == 0 && (progress == null || progressAlpha == 0)) return
+        if (waveformAlpha > 0) {
+            spectrumPaint.shader = spectrumShader
+            spectrumPaint.alpha = waveformAlpha
+            spectrumPeakPaint.shader = spectrumShader
+            spectrumPeakPaint.alpha = (waveformAlpha * 0.55f).roundToInt().coerceIn(0, 255)
+        }
         val amplitudeFactor = if (background) 0.85f else 1f
         val frameTop = padTop.toFloat()
         val frameBottom = (oh - padBottom).toFloat()
@@ -2212,72 +2251,122 @@ internal class AodLyricCanvasView(
         }
         canvas.clipRect(0f, frameTop, ow.toFloat(), frameBottom)
         canvas.translate(0f, yShift)
+        val progressFraction = progress?.coerceIn(0f, 1f)
+        val progressX = if (progressFraction == null) 0f else left + width * progressFraction
         try {
-        when (spectrumSpec.style) {
-            "mirror" -> {
-                val center = (areaTop + areaBottom) / 2f
-                // 中轴线：mirror 的视觉基准，避免和 bars 看起来一样。
-                spectrumLinePaint.shader = null
-                spectrumLinePaint.color = startColor
-                spectrumLinePaint.alpha = (alpha * 0.35f).roundToInt().coerceIn(0, 255)
-                spectrumLinePaint.strokeWidth = 1f * density
-                canvas.drawLine(left, center, right, center, spectrumLinePaint)
-                for (index in 0 until bars) {
-                    val half = (spectrumDisplay[index].coerceIn(0f, 1f) *
-                        areaHeight * 0.45f).coerceAtLeast(0.8f * density)
-                    val x = startX + index * (barWidth + gap)
-                    spectrumBarRect.set(x, center - half, x + barWidth, center + half)
-                    canvas.drawRoundRect(
-                        spectrumBarRect,
-                        barWidth / 2f,
-                        barWidth / 2f,
-                        spectrumPaint
-                    )
-                }
-            }
+            if (waveformAlpha > 0) {
+                when (spectrumSpec.style) {
+                    "mirror" -> {
+                        val center = (areaTop + areaBottom) / 2f
+                        // 中轴线：mirror 的视觉基准；进度条开启时由进度条接管中轴。
+                        if (progress == null || progressAlpha == 0) {
+                            spectrumLinePaint.shader = null
+                            spectrumLinePaint.color = startColor
+                            spectrumLinePaint.alpha =
+                                (waveformAlpha * 0.35f).roundToInt().coerceIn(0, 255)
+                            spectrumLinePaint.strokeWidth = 1f * density
+                            canvas.drawLine(left, center, right, center, spectrumLinePaint)
+                        }
+                        for (index in 0 until bars) {
+                            val half = (spectrumDisplay[index].coerceIn(0f, 1f) *
+                                areaHeight * 0.45f).coerceAtLeast(0.8f * density)
+                            val x = startX + index * (barWidth + gap)
+                            // 镜像样式与柱状同口径：已走到的柱（柱心在进度游标左侧）高亮，
+                            // 未走到的柱保持频谱原透明度。
+                            val passed = progressFraction != null && progressAlpha > 0 &&
+                                (x + barWidth / 2f) <= progressX
+                            spectrumPaint.alpha = if (passed) progressAlpha else waveformAlpha
+                            spectrumBarRect.set(x, center - half, x + barWidth, center + half)
+                            canvas.drawRoundRect(
+                                spectrumBarRect,
+                                barWidth / 2f,
+                                barWidth / 2f,
+                                spectrumPaint
+                            )
+                        }
+                    }
 
-            "line" -> {
-                spectrumPath.reset()
-                val step = if (bars <= 1) 0f else width / (bars - 1)
-                for (index in 0 until bars) {
-                    val x = left + index * step
-                    val y = areaBottom - spectrumDisplay[index].coerceIn(0f, 1f) *
-                        areaHeight * amplitudeFactor
-                    if (index == 0) spectrumPath.moveTo(x, y) else spectrumPath.lineTo(x, y)
-                }
-                spectrumLinePaint.shader = spectrumShader
-                spectrumLinePaint.alpha = alpha
-                spectrumLinePaint.strokeWidth = 2f * density
-                canvas.drawPath(spectrumPath, spectrumLinePaint)
-            }
-
-            else -> {
-                for (index in 0 until bars) {
-                    val value = spectrumDisplay[index].coerceIn(0f, 1f)
-                    val height = (value * areaHeight * amplitudeFactor)
-                        .coerceAtLeast(1.2f * density)
-                    val x = startX + index * (barWidth + gap)
-                    spectrumBarRect.set(x, areaBottom - height, x + barWidth, areaBottom)
-                    canvas.drawRoundRect(
-                        spectrumBarRect,
-                        barWidth / 2f,
-                        barWidth / 2f,
-                        spectrumPaint
-                    )
-                    val peak = (spectrumPeaks[index] * areaHeight * amplitudeFactor)
-                        .coerceIn(0f, areaHeight)
-                    if (peak > 1f) {
-                        canvas.drawRect(
-                            x,
-                            areaBottom - peak - density,
-                            x + barWidth,
-                            areaBottom - peak,
-                            spectrumPeakPaint
+                    "line" -> {
+                        spectrumPath.reset()
+                        val step = if (bars <= 1) 0f else width / (bars - 1)
+                        // 平滑曲线（Catmull-Rom 三次贝塞尔）经过每个采样点，替代直角折线。
+                        buildSmoothCurvePath(
+                            count = bars,
+                            xAt = { index -> left + index * step },
+                            yAt = { index ->
+                                areaBottom - spectrumDisplay[index].coerceIn(0f, 1f) *
+                                    areaHeight * amplitudeFactor
+                            },
+                            moveTo = { x, y -> spectrumPath.moveTo(x, y) },
+                            cubicTo = { x1, y1, x2, y2, x3, y3 ->
+                                spectrumPath.cubicTo(x1, y1, x2, y2, x3, y3)
+                            }
                         )
+                        spectrumLinePaint.shader = spectrumShader
+                        spectrumLinePaint.alpha = waveformAlpha
+                        spectrumLinePaint.strokeWidth = 2f * density
+                        canvas.drawPath(spectrumPath, spectrumLinePaint)
+                        if (progressFraction != null && progressAlpha > 0 && progressFraction > 0f) {
+                            // 已播段重描高亮：按进度 x 裁剪后重画整条曲线，未播段保持频谱原透明度。
+                            // 先宽描一层低透明外发光作「高光」，再叠高亮细线，替代圆点游标。
+                            val highlightSave = canvas.save()
+                            canvas.clipRect(
+                                left - 8f * density,
+                                areaTop - areaHeight,
+                                progressX,
+                                areaBottom + areaHeight
+                            )
+                            spectrumLinePaint.alpha =
+                                (progressAlpha * SPECTRUM_PROGRESS_LINE_GLOW_ALPHA)
+                                    .roundToInt().coerceIn(0, 255)
+                            spectrumLinePaint.strokeWidth =
+                                SPECTRUM_PROGRESS_LINE_GLOW_DP * density
+                            canvas.drawPath(spectrumPath, spectrumLinePaint)
+                            spectrumLinePaint.alpha = progressAlpha
+                            spectrumLinePaint.strokeWidth =
+                                SPECTRUM_PROGRESS_LINE_DP * density
+                            canvas.drawPath(spectrumPath, spectrumLinePaint)
+                            canvas.restoreToCount(highlightSave)
+                        }
+                    }
+
+                    else -> {
+                        for (index in 0 until bars) {
+                            val value = spectrumDisplay[index].coerceIn(0f, 1f)
+                            val height = (value * areaHeight * amplitudeFactor)
+                                .coerceAtLeast(1.2f * density)
+                            val x = startX + index * (barWidth + gap)
+                            // 柱状样式：已走到的柱（柱心在进度游标左侧）用进度高亮强度重画，
+                            // 未走到的柱保持频谱原透明度，进度边界由下方游标圆点标出。
+                            val passed = progressFraction != null && progressAlpha > 0 &&
+                                (x + barWidth / 2f) <= progressX
+                            val barAlpha = if (passed) progressAlpha else waveformAlpha
+                            spectrumPaint.alpha = barAlpha
+                            spectrumPeakPaint.alpha =
+                                (barAlpha * 0.55f).roundToInt().coerceIn(0, 255)
+                            spectrumBarRect.set(x, areaBottom - height, x + barWidth, areaBottom)
+                            canvas.drawRoundRect(
+                                spectrumBarRect,
+                                barWidth / 2f,
+                                barWidth / 2f,
+                                spectrumPaint
+                            )
+                            val peak = (spectrumPeaks[index] * areaHeight * amplitudeFactor)
+                                .coerceIn(0f, areaHeight)
+                            if (peak > 1f) {
+                                canvas.drawRect(
+                                    x,
+                                    areaBottom - peak - density,
+                                    x + barWidth,
+                                    areaBottom - peak,
+                                    spectrumPeakPaint
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
+            // 进度不再额外画圆点/横线/光柱：只保留已走柱高亮与已播曲线高光，边界由明暗分界表达。
         } finally {
             canvas.restore()
         }
@@ -2749,17 +2838,30 @@ internal class AodLyricCanvasView(
         val sizeScale = textSizeModeMultiplier(forContent.textSizeMode, forContent.textSizeCustom)
         val extraScale = forContent.textScaleMultiplier.takeIf { it.isFinite() && it > 0f } ?: 1f
         val baseSp = baseTextSizeSp(forContent.original) * sizeScale * extraScale
-        val typeface = resolveTypeface(forContent.fontFamily, forContent.weight)
+        // 「跟随系统」要按实际字号取档(HyperOS 系统字重规则分小字/常规/大字三档)。
+        val typeface = resolveTypeface(forContent.fontFamily, forContent.weight, baseSp)
         originalPaint.typeface = typeface
         introArtistPaint.typeface = typeface
         if (forContent.fontFamily != "auto") {
-            val regularTypeface = resolveTypeface(forContent.fontFamily, "Regular")
-            metadataPaint.typeface = regularTypeface
-            metadataArtistPaint.typeface = regularTypeface
-            romanizedPaint.typeface = regularTypeface
-            translatedPaint.typeface = Typeface.create(regularTypeface, Typeface.ITALIC)
-            nextLinePaint.typeface = regularTypeface
-            rubyPaint.typeface = regularTypeface
+            // 所有行(歌曲信息、音译、翻译、下一行、注音)跟随主行字重:此前辅助行写死
+            // Regular,换字重时第二行不变。翻译行的斜体经同一解析器按同一 wght 生成,
+            // 不经 Typeface.create 二次派生(HyperOS 上会被打回默认档)。
+            val rowTypeface = resolveTypeface(
+                forContent.fontFamily,
+                forContent.weight,
+                metadataTextSizeSp(forContent.metadataSizePercent)
+            )
+            val secondarySp = secondaryReadingTextSizeSp(baseSp, forContent.secondaryTextSizePercent)
+            metadataPaint.typeface = rowTypeface
+            metadataArtistPaint.typeface = rowTypeface
+            romanizedPaint.typeface = resolveTypeface(forContent.fontFamily, forContent.weight, secondarySp)
+            translatedPaint.typeface = LyricTypefaceResolver.italicOf(romanizedPaint.typeface)
+            nextLinePaint.typeface = resolveTypeface(
+                forContent.fontFamily,
+                forContent.weight,
+                nextLineTextSizeSp()
+            )
+            rubyPaint.typeface = romanizedPaint.typeface
         } else {
             metadataPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             metadataArtistPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -5250,6 +5352,8 @@ internal class AodLyricCanvasView(
      */
     private fun spectrumDrawingActive(): Boolean {
         if (!spectrumSpec.enabled) return false
+        // 进度条在播时持续前进：即使波形已衰减到零（采集帧暂缺等），也要按频谱节拍续帧。
+        if (spectrumProgressAnimating()) return true
         val now = SystemClock.elapsedRealtime()
         val rhythmFallback = spectrumSpec.source == "rhythm" ||
             spectrumSpec.source == "loopback" && spectrumReceivedAt == 0L
@@ -5264,6 +5368,13 @@ internal class AodLyricCanvasView(
         for (value in spectrumPeaks) if (value > 0.008f) return true
         return false
     }
+
+    /** 息屏音乐进度条是否正在前进（需要按频谱节拍继续出帧）。 */
+    private fun spectrumProgressAnimating(): Boolean =
+        spectrumSpec.progressBar &&
+            surfaceKind == LyricSurfaceKind.AOD &&
+            content.durationMs > 0L &&
+            content.speed > 0f
 
     private fun effectiveAlpha(): Float {
         var value = alpha * transitionAlpha
@@ -6313,8 +6424,20 @@ internal class AodLyricCanvasView(
     // 消除"预览用 LyricTypefaceResolver、实机用内联 asset 映射"的双路径漂移。
     // cacheContext 必须是视图自己的上下文(SystemUI):自定义字体经 Provider 取流后的副本
     // 只能落在本进程可写的 cacheDir,模块包 cacheDir 对 SystemUI 无写权限。
-    private fun resolveTypeface(family: String, weight: String): Typeface =
-        LyricTypefaceResolver.resolve(fontContext ?: context, family, weight, cacheContext = context)
+    private fun resolveTypeface(
+        family: String,
+        weight: String,
+        textSizeSp: Float = 16f,
+        italic: Boolean = false
+    ): Typeface =
+        LyricTypefaceResolver.resolve(
+            fontContext ?: context,
+            family,
+            weight,
+            cacheContext = context,
+            textSizeSp = textSizeSp,
+            italic = italic
+        )
 
     private // DUET_*:对唱并发行块(仅息屏内容携带);ROMANIZED/TRANSLATED 为并发行自己的辅助行。
     enum class RowKind { METADATA, ORIGINAL, ROMANIZED, TRANSLATED, NEXT_LINE, DUET_ORIGINAL, DUET_ROMANIZED, DUET_TRANSLATED }

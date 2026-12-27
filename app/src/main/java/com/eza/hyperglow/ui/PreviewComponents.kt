@@ -28,7 +28,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -122,6 +124,11 @@ import com.eza.hyperglow.root.aod.LyricTypefaceResolver
 import com.eza.hyperglow.root.aod.LYRIC_LINE_EXTRA_HEIGHT_DP
 import com.eza.hyperglow.root.aod.LYRIC_LINE_GAP_DP
 import com.eza.hyperglow.root.aod.LYRIC_WORD_GAP_DP
+import com.eza.hyperglow.root.aod.SPECTRUM_PROGRESS_LINE_DP
+import com.eza.hyperglow.root.aod.SPECTRUM_PROGRESS_LINE_GLOW_ALPHA
+import com.eza.hyperglow.root.aod.SPECTRUM_PROGRESS_LINE_GLOW_DP
+import com.eza.hyperglow.root.aod.SPECTRUM_PROGRESS_MIN_STRENGTH
+import com.eza.hyperglow.root.aod.buildSmoothCurvePath
 import com.eza.hyperglow.root.aod.MAX_SECONDARY_LAYOUT_LINES
 import com.eza.hyperglow.root.aod.METADATA_LYRIC_GAP_DP
 import com.eza.hyperglow.root.aod.ROW_GAP_BEFORE_NEXT_LINE_DP
@@ -577,6 +584,26 @@ private fun LyricPreviewSurface(
     // 实时时钟:有实时快照时逐帧外推真实播放位置(见 [rememberLivePreviewPosition]),
     // 预览的扫光/逐字随真实歌词时间;演示态为 null,行为不变。
     val livePositionMs = rememberLivePreviewPosition(live)
+    // 频谱内音乐进度条（仅息屏面在实机绘制，预览跟同一开关）：实时快照按外推位置/时长取比例；
+    // 演示态交给 PreviewSpectrum 用帧时钟循环推进，避免进度只在换行时跳变。
+    val spectrumProgressEnabled =
+        profile.surface == com.eza.hyperglow.customization.SceneCompiler.SURFACE_AOD &&
+            profile.spectrum.progressBar
+    val previewSpectrumProgress = if (
+        spectrumProgressEnabled && live != null && snapshot.durationMs > 0L
+    ) {
+        val position = livePositionMs ?: snapshot.positionMs
+        (position.toDouble() / snapshot.durationMs.toDouble()).toFloat().coerceIn(0f, 1f)
+    } else {
+        null
+    }
+    val previewSpectrumDemoDurationMs = if (
+        spectrumProgressEnabled && live == null && snapshot.durationMs > 0L
+    ) {
+        snapshot.durationMs
+    } else {
+        0L
+    }
     // 歌曲图片(与实机同一几何公式):实时快照带已校对封面帧则显示真帧;演示态显示
     // 生成占位图,便于调形状/旋转开关所见即所得;实时无帧=不显示(与实机 fail-closed 一致)。
     // 只在歌曲信息行可见且文本非空时露出(与实机「图片随歌曲信息行」同一门槛)。
@@ -625,12 +652,15 @@ private fun LyricPreviewSurface(
     } else {
         null
     }
-    val lyricTypeface = remember(context, profile.fontFamily, profile.weight, customFontVersion) {
-        LyricTypefaceResolver.resolve(context, profile.fontFamily, profile.weight)
+    val lyricTypeface = remember(context, profile.fontFamily, profile.weight, customFontVersion, baseSp) {
+        LyricTypefaceResolver.resolve(context, profile.fontFamily, profile.weight, textSizeSp = baseSp)
     }
-    val regularTypeface = remember(context, profile.fontFamily, customFontVersion) {
+    // 与实机 applyContentStyle 同口径:歌曲信息以外的各行都跟随主行字重,换字重时第二行才会跟着变。
+    val regularTypeface = remember(context, profile.fontFamily, profile.weight, customFontVersion, baseSp) {
         if (profile.fontFamily == "auto") Typeface.create("sans-serif", Typeface.NORMAL)
-        else LyricTypefaceResolver.resolve(context, profile.fontFamily, "Regular")
+        else LyricTypefaceResolver.resolve(
+            context, profile.fontFamily, profile.weight, textSizeSp = baseSp
+        )
     }
     // 长间奏倒计时圆点(与实机 LyricCanvasMapper 同源):本面开关 + 「显示下一行」延迟映射
     // 都走同一份纯函数 [interludeDotsWindow],预览与实机不会出现"预览有圆点实机没有"。
@@ -1076,6 +1106,8 @@ private fun LyricPreviewSurface(
                             endColor = spectrumEnd,
                             active = live?.playbackActive ?: true,
                             background = true,
+                            progress = previewSpectrumProgress,
+                            demoDurationMs = previewSpectrumDemoDurationMs,
                             modifier = Modifier.matchParentSize()
                         )
                     }
@@ -1377,7 +1409,9 @@ private fun LyricPreviewSurface(
                             startColor = spectrumStart,
                             endColor = spectrumEnd,
                             active = live?.playbackActive ?: true,
-                            background = false
+                            background = false,
+                            progress = previewSpectrumProgress,
+                            demoDurationMs = previewSpectrumDemoDurationMs
                         )
                     }
                     }
@@ -1401,6 +1435,8 @@ private fun PreviewSpectrum(
     endColor: ComposeColor,
     active: Boolean,
     background: Boolean,
+    progress: Float? = null,
+    demoDurationMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val bars = spectrum.barCount.coerceIn(12, 32)
@@ -1449,15 +1485,34 @@ private fun PreviewSpectrum(
     val paintEnd = baseEnd.copy(alpha = alpha)
     val height = (SPECTRUM_BASE_HEIGHT_DP * spectrum.heightPercent.coerceIn(50, 200) / 100f).dp
     val peakAlpha = alpha * 0.55f
+    // 进度条/已走柱高亮与实机同源：频谱 opacity 很低时也托底提亮，保证进度清晰可辨。
+    val customAlpha = customColor?.alpha ?: 1f
+    val progressStrength = (SPECTRUM_PROGRESS_MIN_STRENGTH +
+        (1f - SPECTRUM_PROGRESS_MIN_STRENGTH) *
+        (spectrum.opacity.coerceIn(10, 100) / 100f)) * customAlpha
+    val progressStart = baseStart.copy(alpha = progressStrength)
+    val progressEnd = baseEnd.copy(alpha = progressStrength)
+    val progressPeakAlpha = progressStrength * 0.55f
 
     Canvas(
         if (background) modifier else modifier.fillMaxWidth().height(height)
     ) {
         // 读取 frameTick，让 Canvas 随每帧的数组更新重绘。
         if (frameTick < 0L) return@Canvas
+        val progressNow: Float? = when {
+            !spectrum.progressBar -> null
+            progress != null -> progress.coerceIn(0f, 1f)
+            demoDurationMs > 0L && active -> {
+                // 演示态按帧时钟循环推进（周期取演示快照 durationMs），进度条每帧平滑前进。
+                val phaseMs = (frameTick / 1_000_000L) % demoDurationMs
+                (phaseMs.toFloat() / demoDurationMs.toFloat()).coerceIn(0f, 1f)
+            }
+            else -> null
+        }
         var maxValue = 0f
         for (value in display) if (value > maxValue) maxValue = value
-        if (maxValue < 0.004f) return@Canvas
+        val waveformVisible = maxValue >= 0.004f
+        if (!waveformVisible && progressNow == null) return@Canvas
 
         val edgeInset = 6.dp.toPx()
         val drawWidth = (size.width - edgeInset * 2f).coerceAtLeast(1f)
@@ -1476,6 +1531,7 @@ private fun PreviewSpectrum(
             .coerceAtLeast(1f)
         val totalWidth = barWidth * bars + gap * (bars - 1)
         val startX = edgeInset + (drawWidth - totalWidth) / 2f
+        val progressX = if (progressNow != null) edgeInset + drawWidth * progressNow else 0f
         val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
             colors = listOf(paintStart, paintEnd),
             startY = areaBottom,
@@ -1489,69 +1545,121 @@ private fun PreviewSpectrum(
             startY = areaBottom,
             endY = areaTop
         )
-        when (spectrum.style) {
-            "mirror" -> {
-                val center = (areaTop + areaBottom) / 2f
-                drawLine(
-                    color = baseStart.copy(alpha = alpha * 0.35f),
-                    start = Offset(edgeInset, center),
-                    end = Offset(size.width - edgeInset, center),
-                    strokeWidth = 1.dp.toPx()
-                )
-                for (index in 0 until bars) {
-                    val half = (display[index].coerceIn(0f, 1f) * areaHeight * 0.45f)
-                        .coerceAtLeast(0.8.dp.toPx())
-                    val x = startX + index * (barWidth + gap)
-                    drawRoundRect(
-                        brush = brush,
-                        topLeft = Offset(x, center - half),
-                        size = Size(barWidth, half * 2f),
-                        cornerRadius = CornerRadius(barWidth / 2f)
-                    )
-                }
-            }
-
-            "line" -> {
-                val path = Path()
-                val step = if (bars <= 1) 0f else drawWidth / (bars - 1)
-                for (index in 0 until bars) {
-                    val x = edgeInset + index * step
-                    val y = areaBottom - display[index].coerceIn(0f, 1f) *
-                        areaHeight * amplitude
-                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(
-                    path = path,
-                    color = paintEnd,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-
-            else -> {
-                for (index in 0 until bars) {
-                    val value = display[index].coerceIn(0f, 1f)
-                    val barHeight = (value * areaHeight * amplitude)
-                        .coerceAtLeast(1.2.dp.toPx())
-                    val x = startX + index * (barWidth + gap)
-                    drawRoundRect(
-                        brush = brush,
-                        topLeft = Offset(x, areaBottom - barHeight),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = CornerRadius(barWidth / 2f)
-                    )
-                    val peak = (peaks[index] * areaHeight * amplitude)
-                        .coerceIn(0f, areaHeight)
-                    if (peak > 0.01f) {
+        val highlightBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(progressStart, progressEnd),
+            startY = areaBottom,
+            endY = areaTop
+        )
+        val highlightPeakBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                progressStart.copy(alpha = progressPeakAlpha),
+                progressEnd.copy(alpha = progressPeakAlpha)
+            ),
+            startY = areaBottom,
+            endY = areaTop
+        )
+        if (waveformVisible) {
+            when (spectrum.style) {
+                "mirror" -> {
+                    val center = (areaTop + areaBottom) / 2f
+                    // 进度条开启时由进度条接管中轴，避免两条横线叠在一起。
+                    if (progressNow == null) {
+                        drawLine(
+                            color = baseStart.copy(alpha = alpha * 0.35f),
+                            start = Offset(edgeInset, center),
+                            end = Offset(size.width - edgeInset, center),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                    for (index in 0 until bars) {
+                        val half = (display[index].coerceIn(0f, 1f) * areaHeight * 0.45f)
+                            .coerceAtLeast(0.8.dp.toPx())
+                        val x = startX + index * (barWidth + gap)
+                        // 镜像样式与柱状同口径：已走到的柱（柱心在进度游标左侧）高亮。
+                        val passed = progressNow != null && (x + barWidth / 2f) <= progressX
                         drawRoundRect(
-                            brush = peakBrush,
-                            topLeft = Offset(x, areaBottom - peak - 1.dp.toPx()),
-                            size = Size(barWidth, 1.dp.toPx()),
+                            brush = if (passed) highlightBrush else brush,
+                            topLeft = Offset(x, center - half),
+                            size = Size(barWidth, half * 2f),
                             cornerRadius = CornerRadius(barWidth / 2f)
                         )
                     }
                 }
+
+                "line" -> {
+                    val path = Path()
+                    val step = if (bars <= 1) 0f else drawWidth / (bars - 1)
+                    // 与实机同源：Catmull-Rom 三次贝塞尔平滑曲线，经过每个采样点。
+                    buildSmoothCurvePath(
+                        count = bars,
+                        xAt = { index -> edgeInset + index * step },
+                        yAt = { index ->
+                            areaBottom - display[index].coerceIn(0f, 1f) *
+                                areaHeight * amplitude
+                        },
+                        moveTo = { x, y -> path.moveTo(x, y) },
+                        cubicTo = { x1, y1, x2, y2, x3, y3 ->
+                            path.cubicTo(x1, y1, x2, y2, x3, y3)
+                        }
+                    )
+                    drawPath(
+                        path = path,
+                        color = paintEnd,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    if (progressNow != null && progressNow > 0f) {
+                        // 已播段按进度 x 裁剪后重描高亮（先宽描外发光再叠细高亮线），与实机同式。
+                        clipRect(
+                            left = edgeInset - 8.dp.toPx(),
+                            top = 0f,
+                            right = progressX,
+                            bottom = size.height
+                        ) {
+                            drawPath(
+                                path = path,
+                                color = progressEnd.copy(
+                                    alpha = progressStrength * SPECTRUM_PROGRESS_LINE_GLOW_ALPHA
+                                ),
+                                style = Stroke(width = SPECTRUM_PROGRESS_LINE_GLOW_DP.dp.toPx())
+                            )
+                            drawPath(
+                                path = path,
+                                color = progressEnd,
+                                style = Stroke(width = SPECTRUM_PROGRESS_LINE_DP.dp.toPx())
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    for (index in 0 until bars) {
+                        val value = display[index].coerceIn(0f, 1f)
+                        val barHeight = (value * areaHeight * amplitude)
+                            .coerceAtLeast(1.2.dp.toPx())
+                        val x = startX + index * (barWidth + gap)
+                        // 柱状样式：已走到的柱（柱心在进度游标左侧）用进度高亮色重画。
+                        val passed = progressNow != null && (x + barWidth / 2f) <= progressX
+                        drawRoundRect(
+                            brush = if (passed) highlightBrush else brush,
+                            topLeft = Offset(x, areaBottom - barHeight),
+                            size = Size(barWidth, barHeight),
+                            cornerRadius = CornerRadius(barWidth / 2f)
+                        )
+                        val peak = (peaks[index] * areaHeight * amplitude)
+                            .coerceIn(0f, areaHeight)
+                        if (peak > 0.01f) {
+                            drawRoundRect(
+                                brush = if (passed) highlightPeakBrush else peakBrush,
+                                topLeft = Offset(x, areaBottom - peak - 1.dp.toPx()),
+                                size = Size(barWidth, 1.dp.toPx()),
+                                cornerRadius = CornerRadius(barWidth / 2f)
+                            )
+                        }
+                    }
+                }
             }
         }
+        // 进度不再额外画圆点/横线/光柱：只保留已走柱高亮与已播曲线高光，边界由明暗分界表达。
     }
 }
 
@@ -1730,6 +1838,9 @@ private fun PreviewMetaLine(
                 Text(
                     line.text,
                     fontSize = line.fontSize,
+                    // 请求字体自身的字重:Compose 默认按 400 向系统再派生一次,HyperOS 会把
+                    // 跟随系统字体的 wght 重新打回默认档,预览就与实机字重不一致。
+                    fontWeight = FontWeight(typeface.weight),
                     fontFamily = FontFamily(typeface),
                     color = color,
                     textAlign = textAlign,
@@ -3872,7 +3983,7 @@ private fun PreviewSecondaryKaraokeRow(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val measureTypeface = if (row.italic) Typeface.create(typeface, Typeface.ITALIC) else typeface
+    val measureTypeface = if (row.italic) LyricTypefaceResolver.italicOf(typeface) else typeface
     val sizePx = with(density) { row.size.toPx() }
     val layout = remember(
         row.text,
@@ -4060,7 +4171,7 @@ private fun PreviewSecondaryRow(
             Text(
                 line.text,
                 fontSize = row.size,
-                fontWeight = FontWeight.Normal,
+                fontWeight = FontWeight(measureTypeface.weight),
                 fontStyle = if (row.italic) FontStyle.Italic else FontStyle.Normal,
                 fontFamily = FontFamily(measureTypeface),
                 color = color,

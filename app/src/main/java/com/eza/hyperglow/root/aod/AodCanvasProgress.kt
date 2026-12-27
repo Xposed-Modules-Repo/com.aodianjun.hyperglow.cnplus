@@ -71,3 +71,66 @@ internal fun continuousFillAt(
 } else {
     ((progress.coerceIn(0f, 1f) * totalWidth - precedingWidth) / width).coerceIn(0f, 1f)
 }
+
+/**
+ * 频谱内音乐进度条的归一化进度（0..1）：用采样位置 + 挂钟外推（与画布/预览同源），
+ * 时长未知（<=0）时返回 null，调用方据此不绘制进度条。
+ */
+internal fun spectrumProgressFraction(
+    positionMs: Long,
+    durationMs: Long,
+    sampledAtElapsedMs: Long,
+    speed: Float,
+    nowElapsedMs: Long
+): Float? {
+    if (durationMs <= 0L) return null
+    val projected = projectedPositionMs(
+        positionMs = positionMs.coerceAtLeast(0L),
+        sampledAtElapsedMs = sampledAtElapsedMs,
+        speed = speed.takeIf { it.isFinite() && it > 0f } ?: 0f,
+        nowElapsedMs = nowElapsedMs
+    )
+    return (projected.toDouble() / durationMs.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+/** 进度高亮的最低强度：频谱 opacity 调得很低（常见 40%）时进度指示仍清晰可辨。 */
+internal const val SPECTRUM_PROGRESS_MIN_STRENGTH = 0.72f
+/** 曲线样式已播段的高亮线宽（dp）及外发光线宽（dp）/透明度比例。 */
+internal const val SPECTRUM_PROGRESS_LINE_DP = 2.5f
+internal const val SPECTRUM_PROGRESS_LINE_GLOW_DP = 6f
+internal const val SPECTRUM_PROGRESS_LINE_GLOW_ALPHA = 0.30f
+
+/**
+ * 曲线样式的平滑折线（Catmull-Rom 转三次贝塞尔）：曲线经过每个采样点，控制点取相邻
+ * 两点割线切向的 1/6；比直角折线柔和，又不会像中点二次样条那样偏离峰值。
+ * 实机 AodLyricCanvasView 与设置页预览共用同一份，保证所见即所得。
+ */
+internal fun buildSmoothCurvePath(
+    count: Int,
+    xAt: (Int) -> Float,
+    yAt: (Int) -> Float,
+    moveTo: (Float, Float) -> Unit,
+    cubicTo: (Float, Float, Float, Float, Float, Float) -> Unit
+) {
+    if (count <= 0) return
+    moveTo(xAt(0), yAt(0))
+    if (count == 1) return
+    for (i in 0 until count - 1) {
+        val p0x = xAt((i - 1).coerceAtLeast(0))
+        val p0y = yAt((i - 1).coerceAtLeast(0))
+        val p1x = xAt(i)
+        val p1y = yAt(i)
+        val p2x = xAt(i + 1)
+        val p2y = yAt(i + 1)
+        val p3x = xAt((i + 2).coerceAtMost(count - 1))
+        val p3y = yAt((i + 2).coerceAtMost(count - 1))
+        cubicTo(
+            p1x + (p2x - p0x) / 6f,
+            p1y + (p2y - p0y) / 6f,
+            p2x - (p3x - p1x) / 6f,
+            p2y - (p3y - p1y) / 6f,
+            p2x,
+            p2y
+        )
+    }
+}
